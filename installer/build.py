@@ -6,6 +6,8 @@
     python installer/build.py --clean          start from an empty PyInstaller work folder
 
 Steps:
+  0. Checks: the version files carry seiszone.VERSION, and PySide6 / Qt is 6.12.x (the last Qt
+     that runs on Windows 10; requirements.txt pins it too).
   1. tools/make_icon.py draws assets/seiszone.ico and .png (so exe and installer match the app).
   2. PyInstaller, one folder, windowed, name SeismoVerse, entry installer/seiszone_launcher.py.
      All SeisZone modules are listed as hidden imports (some are imported only when a window or
@@ -66,6 +68,22 @@ def check_version():
     tup = "(%d, %d, %d, %d)" % tuple(nums[:4])
     if f"'FileVersion', '{VERSION}'" not in text or f"filevers={tup}" not in text:
         raise BuildError(f"{VERSION_FILE} does not carry version {VERSION} - update it first")
+
+
+QT_SERIES = "6.12"   # Qt 6.12 (long-term support) is the last Qt that runs on Windows 10: stay on it
+
+
+def check_qt(pyside_version=None, qt_version=None):
+    """Build only with PySide6 / Qt 6.12.x (requirements.txt pins it too): a build with a newer Qt
+    would no longer start on Windows 10 PCs. The versions can be given for the tests."""
+    if pyside_version is None or qt_version is None:
+        import PySide6
+        from PySide6 import QtCore
+        pyside_version, qt_version = PySide6.__version__, QtCore.qVersion()
+    for name, ver in (("PySide6", pyside_version), ("Qt", qt_version)):
+        if ver.split(".")[:2] != QT_SERIES.split("."):
+            raise BuildError(f"{name} {ver} is installed, but {APP_NAME} is built with {QT_SERIES}.x only "
+                             f"(the last Qt for Windows 10): pip install \"PySide6>={QT_SERIES},<6.13\"")
 
 
 def seiszone_modules():
@@ -160,6 +178,7 @@ def main(argv=None):
     t0 = time.time()
     try:
         check_version()
+        check_qt()
         run([sys.executable, os.path.join(ROOT, "tools", "make_icon.py")])
         if args.clean and os.path.isdir(WORK):
             shutil.rmtree(WORK)

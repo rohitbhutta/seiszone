@@ -15,7 +15,7 @@
 ; by setup or uninstall (they keep the folder name SeisZone).
 
 #ifndef AppVer
-  #define AppVer "2.3.0"
+  #define AppVer "2.3.1"
 #endif
 #define AppName "SeismoVerse"
 #define Exe "SeismoVerse.exe"
@@ -41,7 +41,8 @@ DisableDirPage=auto
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+; Windows 10 version 1809 (build 17763) or newer, or Windows 11: the oldest Windows Qt 6.12 runs on
+MinVersion=10.0.17763
 OutputDir=..\build\dist
 OutputBaseFilename=SeismoVerseSetup
 SetupIconFile=..\assets\seiszone.ico
@@ -57,6 +58,7 @@ SetupLogging=yes
 UsedUserAreasWarning=no
 
 [Messages]
+WinVersionTooLowError=SeismoVerse needs Windows 10 version 1809 or newer, or Windows 11 (64-bit). This Windows is too old for it.
 WelcomeLabel2=This installs [name/ver] on your computer.%n%nSeismoVerse shows, records and shares live seismic data from Guralp Fortimus, Kelunji Gecko and other SeedLink instruments.%n%nSetup also adds one Windows Firewall rule so that a Kelunji Gecko (port 58772) and other programs (SeismoVerse SeedLink server) can connect to this PC.
 ConfirmUninstall=Remove %1 from this computer?%n%nA running SeismoVerse is closed (recordings stop). Your recordings, exports, settings and log files are NOT deleted. They stay in Documents\SeismoVerse, AppData\Roaming\SeismoVerse and AppData\Local\SeismoVerse (on a PC updated from an earlier version: in the folders it used before).
 UninstalledAll=%1 was removed from your computer.%n%nYour recordings, exports, settings and log files were kept.

@@ -65,6 +65,33 @@ get no security updates any more (Windows 7 since 2020, 8.1 since 2023). Not rec
 * A test build installed on both computers (Windows 10 here, Windows 11 there), screenshots
   compared, also with Windows switched to dark mode.
 
+## 7. Made in 2.3.1 (at the user's OK "Yes, make 2.3.1"; not pushed)
+
+* A: ui/theme.py `palette()` sets all 21 colour roles in all three groups (Qt keeps nothing for
+  NoRole, which is no colour); links and the Accent role use the theme's accent. Real Windows
+  palettes (Qt's light and dark scheme on this PC, the pin switched off): 2.3.0 differs in 1262
+  pixels (links in labels and the update window, the menu tick box); 2.3.1 differs only in the
+  menu tick box (130 px), which Qt's Fusion style draws from the colour scheme itself: covered
+  by B.
+* B: `theme.pin_color_scheme()` sets Qt's colour scheme to Light whatever Windows is set to, so
+  the title bar stays white, as both PCs showed it before (a black one would be
+  TITLE_BAR_SCHEME = Dark). Real windows on this Windows 10: not pinned white, pinned white,
+  pinned to Dark black, so the pin decides, not Windows. With A + B: 0 differing pixels between
+  the Windows light and dark palettes in every widget tested. Compared with 2.3.0 on this PC
+  only the two links changed colour (dark blue -> teal).
+* C: View > Reset window layout (`MainWindow.reset_layout`): Sources docked on the left, Log
+  docked at the bottom, both shown, standard sizes, saved at once. Checked on a copy of this
+  PC's saved layout (Sources hidden and floating -> docked on the left, shown). The panels are
+  not locked (they can still be moved and pulled out).
+* D: requirements.txt `PySide6>=6.12,<6.13`; installer/build.py `check_qt()` stops a build with
+  any other PySide6 / Qt.
+* E: installer MinVersion=10.0.17763 with its own message (WinVersionTooLowError).
+* Tests: test_reset_window_layout, test_theme_sets_every_colour_itself,
+  test_title_bar_colour_scheme_is_pinned (test_ui_shell.py); test_windows_versions_qt_612_runs_on,
+  test_built_only_with_qt_612 (test_installer.py). Manual and user guide: Reset window layout,
+  Windows versions, a troubleshooting row.
+* Still to check on the Windows 11 PC: the title bar and the look after installing 2.3.1.
+
 Sources: doc.qt.io "Qt for Windows" (Qt 6.12: Windows 10 1809+ and 11; last version for
 Windows 10); docs.python.org "Using Python on Windows" and cpython issue 121458; qt.io blog
 "Dark mode on Windows 11 with Qt 6.5"; doc.qt.io QStyleHints.

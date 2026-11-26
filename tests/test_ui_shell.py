@@ -206,6 +206,124 @@ def test_damaged_layout_ignored(qapp, window):
         w2.deleteLater()
 
 
+def dock_layout(w):
+    """Where the two panels are: (area, shown, floating, tabbed with another panel) each."""
+    return [(w.dockWidgetArea(d), d.isVisible(), d.isFloating(), bool(w.tabifiedDockWidgets(d)))
+            for d in (w.sources_dock, w.log_dock)]
+
+
+def test_reset_window_layout(qapp, window, tmp_path):
+    """2.3.1: View > Reset window layout brings back the standard layout from any state the panels
+    were left in (as on the development PC: Sources pulled out into its own window and closed),
+    the same as a new PC shows, and saves it."""
+    from seiszone.ui.main_window import LOG_HEIGHT, SOURCES_WIDTH, MainWindow
+    view = next(a.menu() for a in window.menuBar().actions() if a.text() == "&View")
+    assert window.act_reset_layout in view.actions()
+    window.resize(1200, 760)
+    window.show()
+    pump(qapp, 0.3)
+    standard = [(Qt.LeftDockWidgetArea, True, False, False), (Qt.BottomDockWidgetArea, True, False, False)]
+    assert dock_layout(window) == standard                     # a new PC
+    sizes = (window.sources_dock.width(), window.log_dock.height())
+    assert sizes[0] >= SOURCES_WIDTH - 10 and sizes[1] >= LOG_HEIGHT - 10
+
+    window.sources_dock.setFloating(True)                    # pulled out and closed
+    window.sources_dock.hide()
+    window.addDockWidget(Qt.RightDockWidgetArea, window.log_dock)   # moved, then made narrow
+    window.resizeDocks([window.log_dock], [200], Qt.Horizontal)
+    pump(qapp, 0.3)
+    window.save_layout()
+    w2 = MainWindow(window.engine, window.config)                 # remembered like that
+    try:
+        w2.resize(1200, 760)
+        w2.show()
+        pump(qapp, 0.3)
+        assert dock_layout(w2) != standard
+        assert w2.sources_dock.isFloating() and not w2.sources_dock.isVisible()
+
+        before = w2.config.get("ui", "state")
+        w2.act_reset_layout.trigger()
+        pump(qapp, 0.3)
+        assert dock_layout(w2) == standard
+        assert abs(w2.sources_dock.width() - sizes[0]) <= 10 and abs(w2.log_dock.height() - sizes[1]) <= 10
+        saved = {"geometry": w2.config.get("ui", "geometry"), "state": w2.config.get("ui", "state")}
+        assert saved["state"] != before                                # saved at once, not only at quit ...
+    finally:
+        w2.prepare_quit()
+        w2.close()
+        w2.deleteLater()
+    config3 = Config(str(tmp_path / "after_reset.json"))
+    config3.update_section("ui", saved)
+    w3 = MainWindow(fake_engine(config3), config3)
+    try:
+        w3.resize(1200, 760)
+        w3.show()
+        pump(qapp, 0.3)
+        assert dock_layout(w3) == standard                         # ... so the next start has it too
+    finally:
+        w3.prepare_quit()
+        w3.close()
+        w3.deleteLater()
+
+    window.tabifyDockWidget(window.sources_dock, window.log_dock)     # panels as tabs: undone too
+    pump(qapp, 0.2)
+    assert dock_layout(window) != standard
+    window.reset_layout()
+    pump(qapp, 0.3)
+    assert dock_layout(window) == standard
+
+
+def test_theme_sets_every_colour_itself(qapp):
+    """2.3.1: no colour of the program comes from Windows (light or dark mode, accent colour), so
+    it looks the same on every PC: both themes set every colour role in every group (active,
+    inactive, disabled) and the application uses exactly those. Links use the accent colour (they
+    were Windows' dark blue, hard to read on the dark theme)."""
+    from PySide6.QtGui import QColor, QPalette
+    roles = [r for r in QPalette.ColorRole if r not in (QPalette.NColorRoles, QPalette.NoRole)]  # NoRole: no colour
+    groups = (QPalette.Active, QPalette.Inactive, QPalette.Disabled)
+    assert len(roles) == 21
+    try:
+        for mode in ("light", "dark"):
+            theme.apply(qapp, mode)
+            pal = theme.palette(theme.COLORS)
+            assert [(g.name, r.name) for g in groups for r in roles if not pal.isBrushSet(g, r)] == [], mode
+            assert [(g.name, r.name) for g in groups for r in roles
+                    if qapp.palette().color(g, r) != pal.color(g, r)] == [], mode
+            assert pal.color(QPalette.Link) == QColor(theme.COLORS["accent"])
+            assert pal.color(QPalette.Window) == QColor(theme.COLORS["bg"])         # the look itself unchanged
+            assert pal.color(QPalette.Disabled, QPalette.Text) == QColor(theme.COLORS["muted"])
+    finally:
+        theme.apply(qapp, "dark")
+
+
+def test_title_bar_colour_scheme_is_pinned(qapp, monkeypatch):
+    """2.3.1: the title bar (drawn by Windows) follows Qt's colour scheme, which follows the
+    Windows light/dark setting unless the program sets one: theme.apply always sets the same one,
+    in both themes, so the title bar looks the same on every PC (white, as before on a PC in light
+    mode). The real title bar was checked on Windows 10 (see docs/history.md, 2.3.1)."""
+    class Hints:
+        def __init__(self):
+            self.asked = []
+
+        def setColorScheme(self, scheme):
+            self.asked.append(scheme)
+
+    hints = Hints()
+    theme.pin_color_scheme(types.SimpleNamespace(styleHints=lambda: hints))
+    assert hints.asked == [Qt.ColorScheme.Light] and theme.TITLE_BAR_SCHEME == Qt.ColorScheme.Light
+    theme.pin_color_scheme(types.SimpleNamespace(styleHints=lambda: object()))   # an older Qt: nothing to do
+
+    pinned = []
+    monkeypatch.setattr(theme, "pin_color_scheme", lambda app: pinned.append(app))
+    try:
+        theme.apply(qapp, "light")
+        theme.apply(qapp, "dark")
+    finally:
+        monkeypatch.undo()
+        theme.apply(qapp, "dark")
+    assert pinned == [qapp, qapp]
+
+
 def test_screenshot(qapp, window):
     window.resize(1600, 950)
     window.show()

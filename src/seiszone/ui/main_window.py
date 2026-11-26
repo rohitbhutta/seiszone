@@ -38,6 +38,8 @@ log = logging.getLogger("seiszone")
 
 DOT = chr(0x25CF)           # status dot in the status bar
 LAYOUT_VERSION = 2          # saveState version: 2 = channels in the centre, viewers in windows of their own
+SOURCES_WIDTH = 430         # the standard layout (first start, View > Reset window layout): Sources
+LOG_HEIGHT = 190            # panel on the left, Log panel at the bottom, both docked and shown
 
 
 def human_bytes(n):
@@ -230,6 +232,8 @@ class MainWindow(QMainWindow):
         self.act_logs = A("Log folder", lambda: open_folder(paths.log_dir()), None, paths.log_dir())
         self.act_updates = A("Check for updates...", lambda: self.check_updates(manual=True), None,
                              f"Look for a newer {APP_NAME} on GitHub (nothing about this PC is sent)")
+        self.act_reset_layout = A("Reset window layout", self.reset_layout, None,
+                                  "Put the Sources and Log panels back in their standard places and sizes")
 
     def _build_toolbar(self):
         tb = QToolBar("Main toolbar", self)
@@ -255,6 +259,8 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&View")
         for d in (self.sources_dock, self.log_dock):
             m.addAction(d.toggleViewAction())
+        m.addSeparator()
+        m.addAction(self.act_reset_layout)
         self.window_menu = mb.addMenu("&Window")
         self.window_menu.aboutToShow.connect(self._fill_window_menu)
         self._fill_window_menu()
@@ -610,8 +616,24 @@ class MainWindow(QMainWindow):
         if not restored:
             self.resize(1400, 820)
         if not docks:
-            self.resizeDocks([self.sources_dock], [430], Qt.Horizontal)
-            self.resizeDocks([self.log_dock], [190], Qt.Vertical)
+            self._standard_dock_sizes()
+
+    def _standard_dock_sizes(self):
+        self.resizeDocks([self.sources_dock], [SOURCES_WIDTH], Qt.Horizontal)
+        self.resizeDocks([self.log_dock], [LOG_HEIGHT], Qt.Vertical)
+
+    def reset_layout(self):
+        """View > Reset window layout: the standard layout, the same on every PC - Sources on the
+        left, Log at the bottom, both shown and docked (also when one was closed, pulled out into a
+        window of its own, moved or tabbed), at their standard sizes; saved at once. The window's
+        own size and place and the viewer windows stay as they are."""
+        for dock, area in ((self.sources_dock, Qt.LeftDockWidgetArea), (self.log_dock, Qt.BottomDockWidgetArea)):
+            dock.setFloating(False)
+            self.addDockWidget(area, dock)     # takes it out of wherever it was first
+            dock.show()
+        self._standard_dock_sizes()
+        self.save_layout()
+        log.info("window layout reset to the standard layout")
 
     def save_layout(self):
         geo = bytes(self.saveGeometry().toBase64()).decode("ascii")

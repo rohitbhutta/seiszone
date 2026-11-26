@@ -8,7 +8,7 @@ const {
 } = require("docx");
 
 const [SHOTS, ICON, OUT] = process.argv.slice(2);
-const VERSION = "2.3.0";
+const VERSION = "2.3.1";
 const TEAL = "1F8A7E";
 const DARK = "1B2A33";
 const MUTED = "5B6B73";
@@ -131,7 +131,7 @@ BULLETS([
 // ---------------------------------------------------------------------------------------------
 H1("2. Installing and updating");
 H2("Install");
-P("Download **SeismoVerseSetup.exe** from **github.com/rohitbhutta/seismoverse-releases** (**Releases**, the newest version is at the top). It works on any Windows 10 or 11 computer (64-bit).");
+P("Download **SeismoVerseSetup.exe** from **github.com/rohitbhutta/seismoverse-releases** (**Releases**, the newest version is at the top). It works on any 64-bit Windows 11 computer and on Windows 10 version 1809 or newer (64-bit). Windows 7 and 8 are not supported.");
 STEPS([
   "Run **SeismoVerseSetup.exe**. If Windows shows **Windows protected your PC**, click **More info** and then **Run anyway** (the installer is not signed with a certificate).",
   "Windows asks for administrator permission: click **Yes**. Setup needs it only to copy the program to `C:\\Program Files\\SeismoVerse` and to add one Windows Firewall rule. SeismoVerse itself always runs with your normal user rights.",
@@ -168,7 +168,7 @@ TABLE(["Dot", "Meaning"], [
   ["Red", "error (the State column and the log say why)"],
   ["Grey", "stopped or switched off"],
 ], [1, 3]);
-P("The panels can be moved, closed and opened again from the **View** menu. The window size and layout are remembered. The **Window** menu opens a new viewer, brings an open viewer to the front or closes all viewers.");
+P("The panels can be moved, closed and opened again from the **View** menu. The window size and layout are remembered on each PC. **View > Reset window layout** puts the Sources and Log panels back in their standard places, as on a new PC. The **Window** menu opens a new viewer, brings an open viewer to the front or closes all viewers.");
 NOTE("If the status bar says for example **PC clock 19.0 s fast - corrected**, the PC clock is wrong, but SeismoVerse still uses the correct UTC from internet time servers. To set the PC clock right: Windows Settings > Time & language > Date & time > Sync now.", "Tip");
 
 // ---------------------------------------------------------------------------------------------
@@ -432,6 +432,7 @@ TABLE(["Problem", "What to do"], [
   ["Physical units are not offered", "SeismoVerse has no StationXML for that station. Remove the source and add it again with **Detect**, and wait until detection finishes."],
   ["Low disk space warning", "SeismoVerse never deletes anything. Copy old recording folders to another disk, then delete them yourself, or record to a folder on a bigger disk."],
   ["The update check says there is no connection", "Check the internet connection of this PC. A network that blocks github.com also blocks updates: download the installer on another computer and run it here."],
+  ["The window looks different from another PC (a panel is missing or in a window of its own)", "Click **View > Reset window layout**. Each PC remembers its own layout; the colours, fonts and title bar are the same on every PC."],
   ["Something else", "Look in the **Log** panel, or open **Help > Log folder** and send the newest log file (`seismoverse.log`) with your question."],
 ], [1.3, 3]);
 

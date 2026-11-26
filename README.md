@@ -8,7 +8,7 @@ SeedLink so other programs can read it.
 It is built only on open standards: SeedLink 3, Guralp GCF / Scream protocol, Kelunji Gecko
 telemetry framing, miniSEED 2 and FDSN StationXML.
 
-Version 2.3.0 (named SeisZone up to 1.9.0). User manual (Word and PDF): `docs/manual/`. Python 3.14, PySide6 (Qt 6), pyqtgraph, numpy, scipy.
+Version 2.3.1 (named SeisZone up to 1.9.0). User manual (Word and PDF): `docs/manual/`. Python 3.14, PySide6 (Qt 6), pyqtgraph, numpy, scipy.
 
 ## Features
 
@@ -130,7 +130,7 @@ with icon and version information), checks that the new exe starts (`SeismoVerse
 and compiles `installer/SeisZone.iss` with ISCC.exe (found in `%LOCALAPPDATA%\Programs\Inno
 Setup 6`, `Program Files (x86)\Inno Setup 6`, or the `ISCC` environment variable).
 
-The installer (`SeismoVerseSetup.exe`, 64-bit Windows 10/11):
+The installer (`SeismoVerseSetup.exe`, 64-bit Windows 11, or Windows 10 version 1809 or newer):
 
 * installs to `C:\Program Files\SeismoVerse` (an update of SeisZone 1.9.0 or older stays in its folder and
   loses the old `SeisZone.exe` and its shortcuts), adds a Start menu icon and, if chosen, a desktop icon;

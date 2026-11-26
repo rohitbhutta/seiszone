@@ -4,6 +4,29 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-11-26 23:55 - 2.3.1: the same look on every Windows 10 / 11 PC (built, NOT pushed)
+
+* The user's OK: "Yes, make 2.3.1" (fixes A-E of the same-look report); don't push.
+* A: theme.palette() sets every colour role (links and Accent = theme accent; Light, Midlight,
+  Mid, Dark, Shadow, BrightText from the button colour). B: theme.pin_color_scheme() pins Qt's
+  colour scheme to Light (TITLE_BAR_SCHEME), so the Windows-drawn title bar stays white also on
+  a PC in dark mode, and Fusion's menu tick box no longer follows Windows. C: View > Reset window
+  layout (MainWindow.reset_layout, SOURCES_WIDTH / LOG_HEIGHT). D: PySide6>=6.12,<6.13 and
+  build.py check_qt(). E: MinVersion=10.0.17763 + WinVersionTooLowError message.
+* Checked: real Windows light vs dark palettes (Qt colour scheme) -> 2.3.0 1262 px differ,
+  2.3.1 0 px; vs 2.3.0 only the two links changed (dark blue -> teal). Real title bars on this
+  Windows 10 (light mode): white unpinned and pinned, black when pinned to Dark. Reset on a copy
+  of this PC's saved layout: Sources hidden/floating -> docked left, shown.
+* Version 2.3.1 (__init__, version_info.txt, SeisZone.iss, README, make_manual.js); manual
+  rebuilt (29 pages; Reset window layout, Windows versions, troubleshooting row; update screenshot
+  shows the next version as example); user guide; report section 7. Release notes in the session
+  scratchpad (release_notes_2.3.1.md).
+* Tests: 394 passed, 1 skipped (5 new). Built 00:00: build/dist/SeismoVerseSetup.exe 68.9 MB,
+  SHA-256 75e1a8da27e6b4bc7cc37cda062a0776713a22097140eea839657d7a0c3a3864, exe FileVersion
+  2.3.1. Committed on local branch release/same-look-2.3.1 (not pushed).
+* Waiting: the user installs 2.3.1 here and on the Windows 11 PC (title bar, View > Reset window
+  layout once on this PC); then their OK to push and publish.
+
 ## 2026-11-26 (night) - same look on every Windows PC: check only (nothing changed, not pushed)
 
 * The second computer (Windows 11 Pro) updated itself to 2.3.0 through Help > Check for

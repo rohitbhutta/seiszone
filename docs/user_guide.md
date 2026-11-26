@@ -28,6 +28,9 @@ Contents
 
 ## 1. Install
 
+SeismoVerse runs on 64-bit Windows 11 and on Windows 10 version 1809 or newer. Windows 7 and 8
+are not supported (setup says so).
+
 1. Run **SeismoVerseSetup.exe**. Windows asks for administrator permission: answer **Yes**.
    Setup needs it only to copy the program to `C:\Program Files\SeismoVerse` (an update stays in
    the folder of the first installation) and to add one
@@ -151,7 +154,8 @@ connects to it instead; see **Gecko recorder does not appear / port in use** in 
 * **Window** menu: open a new viewer, bring an open viewer to the front, close all viewers.
 
 The panels can be moved, closed and opened again from the **View** menu. The window size and
-layout are remembered.
+layout are remembered on each PC. **View > Reset window layout** puts the Sources and Log panels
+back in their standard places, as on a new PC.
 
 ## 6. The channels table and its colours
 
@@ -584,6 +588,11 @@ working connection to the instrument's web page), and wait until the detection f
 
 SeismoVerse never deletes anything. Copy old recording folders to another disk or archive, then
 delete them yourself, or choose a folder on a bigger disk for new recordings.
+
+**The window looks different from another PC**
+
+A panel is missing or in a window of its own: click **View > Reset window layout**. Each PC
+remembers its own layout; the colours, fonts and title bar are the same on every PC.
 
 **Something else**
 

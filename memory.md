@@ -53,6 +53,15 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   installed and running on this PC since 14:41; its daily update check works. Next update: raise the version, build,
   `python installer/publish.py --notes-file notes.md` (dry run first).
 
+* **2026-11-26 23:55 - 2.3.1 built on local branch release/same-look-2.3.1, NOT pushed, NOT
+  published** (394 passed, 1 skipped; setup SHA-256 75e1a8da...3864): fixes A-E of the same-look
+  report: every palette role set (theme.palette), Qt colour scheme pinned to Light so the
+  title bar stays white everywhere (theme.TITLE_BAR_SCHEME), View > Reset window layout,
+  PySide6 pinned to 6.12.x (build.py check_qt refuses others: Qt 6.12 is the last for Windows 10),
+  installer MinVersion 10.0.17763. Panels NOT locked. Next: the user tests the installer
+  (build/dist/SeismoVerseSetup.exe) here and on the Windows 11 PC; push/publish only at their OK
+  (notes: scratchpad release_notes_2.3.1.md).
+
 * **2026-11-26 (night) - same-look check, NOT pushed:** second computer (Windows 11 Pro) updated
   to 2.3.0 by itself. Report docs/reports/2026-11-26-same-look-on-every-windows.md: per-PC saved
   layout is the cause; fixes waiting for OK: all palette roles set (links leak today), pinned

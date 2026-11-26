@@ -1,5 +1,7 @@
 # SeisZone program (Python 3.14). Tested with the versions given as minimum.
-PySide6>=6.12
+# Qt stays on 6.12.x: Qt 6.12 (long-term support) is the last Qt that runs on Windows 10;
+# installer/build.py refuses to build with another Qt.
+PySide6>=6.12,<6.13
 pyqtgraph>=0.14
 numpy>=2.5
 scipy>=1.18

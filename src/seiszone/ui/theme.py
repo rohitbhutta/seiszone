@@ -1,6 +1,8 @@
 """SeisZone look: our own palette, stylesheet and icons (drawn in code - no image files needed).
 
-    theme.apply(app, mode="dark")      Fusion style + palette + stylesheet ("dark" or "light")
+    theme.apply(app, mode="dark")      Fusion style + palette + stylesheet ("dark" or "light"),
+                                        every colour set here and the title bar colour pinned, so
+                                        the program looks the same on every Windows 10 / 11 PC
     theme.COLORS                        current colours (dict of hex strings)
     theme.trace_color(i)                colour for waveform trace i
     theme.state_color(state)            colour for a link / channel state
@@ -108,6 +110,45 @@ QCheckBox::indicator:disabled {{ border-color: {c['border']}; }}
 """
 
 
+def palette(c):
+    """The program's colours for every colour role in every group (active, inactive, disabled).
+    A role left unset would come from Windows (light or dark mode, accent colour) and look
+    different from PC to PC, so every one is set here (tests/test_ui_shell.py checks it)."""
+    button = QColor(c["panel2"])
+    roles = {
+        QPalette.Window: c["bg"], QPalette.Base: c["panel"], QPalette.AlternateBase: c["panel2"],
+        QPalette.Button: c["panel2"], QPalette.WindowText: c["text"], QPalette.Text: c["text"],
+        QPalette.ButtonText: c["text"], QPalette.ToolTipBase: c["panel2"], QPalette.ToolTipText: c["text"],
+        QPalette.Highlight: c["select"], QPalette.HighlightedText: c["text"], QPalette.PlaceholderText: c["muted"],
+        # links (the update window's notes) and the accent; the bevel shades are not drawn by
+        # today's windows, but a new one could, and must not take them from Windows either
+        QPalette.Link: c["accent"], QPalette.LinkVisited: c["accent"], QPalette.Accent: c["accent"],
+        QPalette.Light: button.lighter(150).name(), QPalette.Midlight: button.lighter(125).name(),
+        QPalette.Mid: button.darker(150).name(), QPalette.Dark: button.darker(200).name(),
+        QPalette.Shadow: "#000000", QPalette.BrightText: "#ffffff",
+    }
+    pal = QPalette()
+    for role, color in roles.items():
+        pal.setColor(role, QColor(color))   # all three groups
+    pal.setColor(QPalette.Disabled, QPalette.Text, QColor(c["muted"]))
+    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(c["muted"]))
+    return pal
+
+
+# The title bar is drawn by Windows: white in Windows' light mode, black in its dark mode. It is
+# kept white (as SeismoVerse always looked on a PC in light mode), whatever Windows is set to.
+TITLE_BAR_SCHEME = Qt.ColorScheme.Light
+
+
+def pin_color_scheme(app):
+    """Tell Qt one colour scheme for the whole program, so the title bar of every window looks
+    the same on every PC instead of following the Windows light/dark setting (Qt 6.8+; on older
+    Qt nothing happens). The program's own colours come from palette(), whatever the scheme."""
+    hints = app.styleHints()
+    if hasattr(hints, "setColorScheme"):
+        hints.setColorScheme(TITLE_BAR_SCHEME)
+
+
 def apply(app, mode="dark"):
     global MODE
     MODE = "light" if mode == "light" else "dark"
@@ -117,16 +158,8 @@ def apply(app, mode="dark"):
     app.setStyle("Fusion")
     if sys.platform == "win32":  # the Windows UI font by name: platforms without a font list
         app.setFont(QFont("Segoe UI", 9))  # (offscreen screenshots) would pick any font otherwise
-    pal = QPalette()
-    for role, key in ((QPalette.Window, "bg"), (QPalette.Base, "panel"), (QPalette.AlternateBase, "panel2"),
-                      (QPalette.Button, "panel2"), (QPalette.WindowText, "text"), (QPalette.Text, "text"),
-                      (QPalette.ButtonText, "text"), (QPalette.ToolTipBase, "panel2"),
-                      (QPalette.ToolTipText, "text"), (QPalette.Highlight, "select"),
-                      (QPalette.HighlightedText, "text"), (QPalette.PlaceholderText, "muted")):
-        pal.setColor(role, QColor(c[key]))
-    pal.setColor(QPalette.Disabled, QPalette.Text, QColor(c["muted"]))
-    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(c["muted"]))
-    app.setPalette(pal)
+    pin_color_scheme(app)
+    app.setPalette(palette(c))
     app.setStyleSheet(_stylesheet(c))
     app.setWindowIcon(app_icon())
 

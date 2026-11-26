@@ -78,3 +78,39 @@ def test_no_forbidden_names_in_the_installer_and_the_new_texts():
             text = fh.read().lower()
         for word in banned:
             assert word not in text, f"{word!r} in {path}"
+
+
+def test_windows_versions_qt_612_runs_on():
+    """2.3.1: Setup runs on Windows 10 version 1809 (build 17763) or newer and Windows 11, the
+    Windows versions Qt 6.12 supports; on an older Windows it says so instead of installing a
+    program that would not start."""
+    setup = section("Setup")
+    assert re.findall(r"^MinVersion=(.*)$", setup, re.M) == ["10.0.17763"]
+    assert "ArchitecturesAllowed=x64compatible" in setup
+    messages = section("Messages")
+    assert "WinVersionTooLowError=SeismoVerse needs Windows 10 version 1809 or newer, or Windows 11" in messages
+
+
+def load_build():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("seiszone_build", os.path.join(ROOT, "installer", "build.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_built_only_with_qt_612():
+    """2.3.1: Qt 6.12 is the last Qt that runs on Windows 10, so requirements.txt keeps PySide6 on
+    6.12.x and installer/build.py refuses to build with any other Qt."""
+    import pytest
+    build = load_build()
+    assert build.QT_SERIES == "6.12"
+    build.check_qt("6.12.0", "6.12.0")
+    build.check_qt("6.12.4", "6.12.4")
+    for pyside, qt in (("6.13.0", "6.13.0"), ("6.12.0", "6.13.1"), ("6.11.2", "6.11.2"), ("7.0.0", "7.0.0")):
+        with pytest.raises(build.BuildError, match="6.12.x only"):
+            build.check_qt(pyside, qt)
+    build.check_qt()                                      # the Qt of this PC, which builds the releases
+    with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as fh:
+        reqs = [line.strip() for line in fh if line.strip().lower().startswith("pyside6")]
+    assert reqs == ["PySide6>=6.12,<6.13"]
