@@ -4,6 +4,21 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-11-26 (night) - same look on every Windows PC: check only (nothing changed, not pushed)
+
+* The second computer (Windows 11 Pro) updated itself to 2.3.0 through Help > Check for
+  updates - the update path works end to end.
+* Asked: why it looks different from this PC (Windows 10 Pro), and make the UI the same on every
+  Windows 7-11 PC; check and report first, change nothing, push nothing.
+* Found: the difference is this PC's saved layout (Sources panel hidden and floating), not the
+  Windows version. Fusion + own palette + stylesheet + Segoe UI/Consolas: the same on Windows
+  10/11; two-fake-system-colours test: only link colours change (10 colour roles are left to
+  Windows); main window fits from 1280x672 up. Title bar colour follows Windows dark mode.
+  Qt 6.12 is the last Qt for Windows 10 and requirements allow newer -> pin 6.12.x. Windows 7/8
+  not possible (Qt 6 needs Windows 10 1809+).
+* Report: docs/reports/2026-11-26-same-look-on-every-windows.md (fixes A-E). Waiting for the
+  user's OK.
+
 ## 2026-11-26 20:38 - 2.3.0 merged, pushed and published
 
 * At the user's OK ("Merge, push, publish"): main fast-forwarded to the branch (156edda) and

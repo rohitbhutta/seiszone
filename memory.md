@@ -53,6 +53,13 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   installed and running on this PC since 14:41; its daily update check works. Next update: raise the version, build,
   `python installer/publish.py --notes-file notes.md` (dry run first).
 
+* **2026-11-26 (night) - same-look check, NOT pushed:** second computer (Windows 11 Pro) updated
+  to 2.3.0 by itself. Report docs/reports/2026-11-26-same-look-on-every-windows.md: per-PC saved
+  layout is the cause; fixes waiting for OK: all palette roles set (links leak today), pinned
+  colour scheme for the title bar, View > Reset window layout (maybe lock panels), pin PySide6
+  6.12.x (last Qt for Windows 10!), installer MinVersion 10.0.17763. Windows 7/8: not possible.
+  The user said: don't push; report first.
+
 * **2026-11-26 20:38 - 2.3.0 PUBLISHED** at the user's OK ("Merge, push, publish"): main
   fast-forwarded to 156edda and pushed; release v2.3.0 of rohitbhutta/seismoverse-releases is
   "latest" (installer SHA-256 a73a080b...b445, signed). Checked from GitHub with the updater
