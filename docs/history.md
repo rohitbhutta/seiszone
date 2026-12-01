@@ -4,6 +4,20 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-01 - Data server vs the earlier viewer's "My Server": check and plan (nothing changed)
+
+* Asked: some Data server features do not work; find where, explain how it works, compare every
+  network feature of the earlier viewer, plan; use REA on it if needed. Don't push 2.3.1.
+* Not decompiled (standing rule, licence; the maker publishes the protocol). Read: its Users
+  Guide and help pages on this PC, the maker's DM24 / DCM manuals online, the code and logs, a
+  loopback run of our GCF server, tests/data/fortimus_udp.bin.
+* Found: the GCF server was never switched on (two computers added by hand got nothing); our
+  datagrams are bare GCF blocks without the Scream trailer (instruments: 1024-byte block + 65-byte
+  v45 trailer, 3-byte block number); GCFSEND not acknowledged, replies without the zero byte; no
+  TCP gap recovery (0xFE oldest, 0xFF + number, 0xFC, 0xF9 - documented for v40); broadcast
+  fails on Windows (WinError 10013); no multicast; SeismoVerse cannot receive pushed data.
+* Plan (4 phases, waiting for the user's OK): docs/reports/2026-12-01-data-server-like-my-server-plan.md.
+
 ## 2026-11-26 23:55 - 2.3.1: the same look on every Windows 10 / 11 PC (built, NOT pushed)
 
 * The user's OK: "Yes, make 2.3.1" (fixes A-E of the same-look report); don't push.

@@ -53,6 +53,13 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   installed and running on this PC since 14:41; its daily update check works. Next update: raise the version, build,
   `python installer/publish.py --notes-file notes.md` (dry run first).
 
+* **2026-12-01 - Data server vs "My Server" check, plan waiting for OK:**
+  docs/reports/2026-12-01-data-server-like-my-server-plan.md. GCF server never switched on;
+  packets lack the Scream trailer (v45 like the instruments, or documented v40); no GCFACKN to
+  GCFSEND; no TCP gap recovery; broadcast needs allow_broadcast; no multicast; no push receive.
+  The earlier viewer was NOT decompiled (rule + licence; protocol published by the maker). Still
+  "don't push" (2.3.1 waits too).
+
 * **2026-11-26 23:55 - 2.3.1 built on local branch release/same-look-2.3.1, NOT pushed, NOT
   published** (394 passed, 1 skipped; setup SHA-256 75e1a8da...3864): fixes A-E of the same-look
   report: every palette role set (theme.palette), Qt colour scheme pinned to Light so the
