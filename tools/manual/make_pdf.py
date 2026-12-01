@@ -182,5 +182,27 @@ for b in data["model"]:
     else:
         raise ValueError(k)
 
-doc.multiBuild(story)
+
+def keep_headings(flowables):
+    """A section heading never stays alone at the bottom of a page: it goes together with what
+    follows it (a list, a picture, a paragraph)."""
+    out, i = [], 0
+    while i < len(flowables):
+        f = flowables[i]
+        # (not before a long table: it may run on over the next page, and its header row is enough)
+        if (isinstance(f, Paragraph) and f.style.name in ("h2", "h3") and i + 1 < len(flowables)
+                and isinstance(flowables[i + 1], (Paragraph, ListFlowable, KeepTogether))):
+            nxt = flowables[i + 1]
+            # one level only: a KeepTogether inside a KeepTogether is moved to the next page even
+            # when it fits (a picture with its caption, a short table)
+            inner = list(nxt._content) if isinstance(nxt, KeepTogether) else [nxt]
+            out.append(KeepTogether([f] + inner))
+            i += 2
+        else:
+            out.append(f)
+            i += 1
+    return out
+
+
+doc.multiBuild(keep_headings(story))
 print("written", OUT, os.path.getsize(OUT), "bytes")

@@ -825,7 +825,8 @@ def test_data_server_window(qapp, window, tmp_path):
         window._update_status(window.engine.status(), [])
         assert "Data server :1567 - 1 client" in window.st["gcf_server"].text()
         # the SeedLink tab: on by default (port 18000), its clients and what they asked for
-        assert dlg.tabs.count() == 2 and "SeedLink" in dlg.tabs.tabText(1)
+        assert dlg.tabs.count() == 3 and "SeedLink" in dlg.tabs.tabText(2)      # Send, Receive (2.5.0), SeedLink
+        assert dlg.tabs.tabText(0).startswith("Send") and dlg.tabs.tabText(1).startswith("Receive")
         assert dlg.sl_enabled.isChecked() and dlg.sl_port.text() == "18000"
         assert "Server active on TCP port 18000 - 1 client" in dlg.sl_state.text()
         assert dlg.sl_clients.item(0, 0).text() == "127.0.0.1:50555" and dlg.sl_clients.item(0, 3).text() == "99"
@@ -839,7 +840,7 @@ def test_data_server_window(qapp, window, tmp_path):
         # a wrong SeedLink port shows its tab and says why; nothing is saved
         dlg.tabs.setCurrentIndex(0)
         dlg.sl_port.setText("58772")                      # the Gecko receiver's port
-        assert not dlg.apply() and dlg.tabs.currentIndex() == 1 and "Gecko" in dlg.error.text()
+        assert not dlg.apply() and dlg.tabs.currentIndex() == 2 and "Gecko" in dlg.error.text()
         dlg.sl_port.setText("abc")
         assert not dlg.apply() and "not a number" in dlg.error.text()
         assert window.config.get("seedlink_server")["port"] == 18000
@@ -947,7 +948,7 @@ def test_data_server_send_to_a_computer_added_by_hand(qapp, window):
         assert window.config.get("gcf_server")["clients"] == ["192.168.1.20:1567"]
         # the SeedLink tab says why it has no Add
         assert "SeedLink cannot send to a computer that did not ask" in " ".join(
-            w.text() for w in dlg.tabs.widget(1).findChildren(type(dlg.clients_hint)))
+            w.text() for w in dlg.tabs.widget(2).findChildren(type(dlg.clients_hint)))
         dlg.tabs.setCurrentIndex(0)
         dlg.resize(820, 760)
         dlg.show()
@@ -963,6 +964,110 @@ def test_data_server_send_to_a_computer_added_by_hand(qapp, window):
         assert window.config.get("gcf_server")["enabled"] is True
         assert window.config.get("gcf_server")["clients"] == ["192.168.1.20:1567", "192.168.0.255:1567"]
         assert "gets all data from now on" in dlg.add_note.text()
+    finally:
+        dlg.close()
+
+
+def test_data_server_receive_from_another_seismoverse(qapp, window):
+    """2.5.0, Receive tab: switch receiving on (saved, applied), ask a computer for its data
+    (saved at once; while receiving is off it offers to switch it on), Edit / Remove only for
+    computers this PC asks, the computers that send without asking listed by themselves; the
+    status bar and the Sources panel show the data from other computers."""
+    from seiszone.ui.server_window import TAB_RECEIVE
+    dlg = window.open_data_server()
+    try:
+        assert dlg.tabs.tabText(TAB_RECEIVE) == "Receive - GCF over UDP"
+        assert not dlg.rx_enabled.isChecked() and dlg.rx_port.text() == "1567"
+        assert dlg.rx_state.text() == "Receiving is off." and dlg.rx_computers.rowCount() == 0
+        how = dlg.rx_how.text()
+        assert "Send to a computer" in how and "Ask a computer for its data" in how and ":1567" in how
+        assert [dlg.rx_computers.horizontalHeaderItem(k).text() for k in range(dlg.rx_computers.columnCount())] == [
+            "Computer", "How", "State", "Stations", "Channels", "Blocks", "Last data"]
+        # wrong input says why, on this tab
+        dlg.tabs.setCurrentIndex(0)
+        for ip, port, says in (("", "", "Type the other computer's IP address"),
+                               ("pc-2", "", "is not an IP address"),
+                               ("192.168.0.199", "70000", "from 1 to 65535")):
+            dlg.ask_ip.setText(ip)
+            dlg.ask_port.setText(port)
+            assert not dlg.add_server() and says in dlg.error.text() and dlg.tabs.currentIndex() == TAB_RECEIVE
+        if dlg._ips:                                          # this PC's own address is refused
+            dlg.ask_ip.setText(dlg._ips[0])
+            dlg.ask_port.setText("")
+            assert not dlg.add_server() and "is this PC" in dlg.error.text()
+        # receiving is off: it offers to switch it on; "No": saved and listed, it waits
+        asked = []
+        dlg.ask_receive_on = lambda key: asked.append(key) or False
+        calls = len(window.engine.calls)
+        dlg.ask_ip.setText("192.168.0.199")
+        dlg.ask_port.setText("")
+        assert dlg.add_server() and asked == ["192.168.0.199:1567"]
+        assert window.config.get("gcf_client")["servers"] == ["192.168.0.199:1567"]
+        assert ("apply_settings",) in window.engine.calls[calls:]
+        assert not dlg.rx_enabled.isChecked() and "once receiving is on" in dlg.ask_note.text()
+        dlg.refresh()
+        assert "Receiving is off, so the 1 computer below is not asked" in dlg.rx_state.text()
+        row = [dlg.rx_computers.item(0, k).text() for k in range(7)]
+        assert row[:3] == ["192.168.0.199:1567", "asked by this PC", "waiting: receiving is off"]
+        dlg.ask_ip.setText("192.168.0.199:1567")
+        assert not dlg.add_server() and "already in the list" in dlg.error.text()
+        # Edit / Remove the computer asked
+        dlg.rx_computers.selectRow(0)
+        assert not dlg.edit_server("pc-2") and "is not an IP address" in dlg.error.text()
+        assert dlg.edit_server("192.168.0.198:1568") and "changed to 192.168.0.198:1568" in dlg.ask_note.text()
+        assert window.config.get("gcf_client")["servers"] == ["192.168.0.198:1568"]
+        dlg.refresh()
+        dlg.rx_computers.selectRow(0)
+        assert dlg.remove_server() and "told to stop sending" in dlg.ask_note.text()
+        assert window.config.get("gcf_client")["servers"] == []
+        dlg.rx_computers.clearSelection()
+        assert not dlg.remove_server() and "Select a computer" in dlg.error.text()
+        # a wrong port is not saved; the right one is, with receiving on
+        dlg.rx_enabled.setChecked(True)
+        dlg.rx_port.setText("0")
+        assert not dlg.apply() and dlg.tabs.currentIndex() == TAB_RECEIVE and "1 to 65535" in dlg.error.text()
+        dlg.rx_port.setText("1567")
+        assert dlg.apply()
+        assert window.config.get("gcf_client") == {"enabled": True, "bind": "0.0.0.0", "port": 1567, "servers": []}
+        # asked while receiving is on: no question
+        dlg.ask_receive_on = lambda key: pytest.fail("asked although receiving is on")
+        dlg.ask_ip.setText("192.168.0.113")
+        assert dlg.add_server() and "asks it for its data now" in dlg.ask_note.text()
+        dlg.refresh()
+        assert "Receiving on UDP port 1567 - 1 computer sending, 9876 blocks received" in dlg.rx_state.text()
+        rows = {dlg.rx_computers.item(r, 0).text(): [dlg.rx_computers.item(r, k).text() for k in range(1, 7)]
+                for r in range(dlg.rx_computers.rowCount())}
+        assert rows["192.168.0.113:1567"][:2] == ["asked by this PC", "receiving"]
+        assert rows["192.168.0.199:1567"][:5] == ["sends without asking", "receiving", "KA.KAND (KANGSABATI DOWN)",
+                                                  "6", "9876"]
+        assert "Data from 192.168.0.199" in dlg.rx_control.toPlainText()
+        # one that sends without asking cannot be removed here
+        dlg.rx_computers.selectRow([dlg.rx_computers.item(r, 0).text()
+                                    for r in range(dlg.rx_computers.rowCount())].index("192.168.0.199:1567"))
+        assert not dlg.remove_server() and "Send to a computer" in dlg.error.text()
+        assert not dlg.edit_server("10.0.0.1") and "sends without being asked" in dlg.error.text()
+        # the status bar and the Sources panel
+        window._update_status(window.engine.status(), [])
+        assert window.st["gcf_client"].text() == "Receive :1567 - 1 computer"
+        window.sources.refresh()
+        tree = window.sources.tree
+        top = {tree.topLevelItem(i).text(0): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())}
+        net = top["Receive :1567"]
+        assert net.text(3) == "listening" and net.childCount() == 1
+        assert net.child(0).text(0) == "192.168.0.199  KA.KAND" and net.child(0).text(3) == "receiving"
+        title, data = window.sources.properties(key=("net",))
+        assert title == "Data from other computers" and data["port"] == 1567
+        dlg.tabs.setCurrentIndex(TAB_RECEIVE)
+        dlg.resize(820, 760)
+        dlg.show()
+        pump(qapp, 0.3)
+        os.makedirs(SCREENS, exist_ok=True)
+        assert dlg.grab().save(os.path.join(SCREENS, "data_server_receive.png"))
+        # switched off: the row leaves the Sources panel
+        dlg.rx_enabled.setChecked(False)
+        assert dlg.apply()
+        window.sources.refresh()
+        assert "Receive :1567" not in [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
     finally:
         dlg.close()
 

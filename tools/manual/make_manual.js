@@ -8,7 +8,7 @@ const {
 } = require("docx");
 
 const [SHOTS, ICON, OUT] = process.argv.slice(2);
-const VERSION = "2.4.0";
+const VERSION = "2.5.0";
 const TEAL = "1F8A7E";
 const DARK = "1B2A33";
 const MUTED = "5B6B73";
@@ -359,13 +359,29 @@ BULLETS([
   "The tab shows whether the server runs, this PC's addresses, the connected programs and what happened (Control).",
   "**Keep on disk** (default **2 days**): every packet is also kept on disk, so a computer that was switched off for hours - even while SeismoVerse restarted - gets everything it missed when it connects again. It uses about 1.5 GB per day with 38 instruments. Old files are removed by themselves; your recordings are never touched.",
 ]);
-H2("GCF over UDP (port 1567, off)");
-P("For the earlier viewer on another computer. Tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**. On the other computer, in Network Control > **My Client**, tick **Receive UDP data**, add a UDP server with **this PC's IP address:1567**, then right-click it > **GCFPING** (answer **GCFACKN**) and **GCFSEND:B**. **Packet format**: keep **version 45** (numbered like the instruments' datagrams); **version 40** only for an older receiver that shows no data. **Channels up to 0** sends only the status blocks. The window shows **Clients** (with a **Time-out**: seconds left for a computer that asks, **None** for one added by hand), **Block Tx** (every datagram sent, with its number) and **Control**, like the earlier viewer's My Server page. If another program already uses port 1567 on this PC, choose another port (for example 1568) and use that on the other computer.");
-IMG("08_data_server_gcf.png", "Data server, GCF tab: Send to a computer, and the Clients list with one computer added by hand.", 470);
+H2("Two SeismoVerse PCs (Send and Receive)");
+P("PC 1 has the instruments; PC 2 should show the same channels. This works like the earlier viewer's Network Control: **Send** is its My Server page, **Receive** its My Client page.");
+STEPS([
+  "On **PC 1**: Data server > **Send - GCF over UDP**: tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**.",
+  "On **PC 2**: Data server > **Receive - GCF over UDP**: tick **Receive data from other computers (GCF over UDP)** and press **Apply**.",
+  "Then either on PC 1, **Send to a computer**: type **PC 2's IP address** and click **Add** (PC 1 sends without being asked), or on PC 2, **Ask a computer for its data**: type **PC 1's IP address** and click **Add** (PC 2 asks every 20 seconds). Both together also work: every block is used once.",
+  "Within seconds PC 2 lists PC 1 under **Computers** with the state **receiving**, its stations and channels. The Sources panel shows a row **Receive :1567** and the status bar **Receive :1567 - 1 computer**.",
+]);
+IMG("08_data_server_receive.png", "Data server, Receive tab: one computer asked by this PC and one that sends without asking.", 470);
+BULLETS([
+  "The channels keep their own names: KA.KAND.0J.HNZ on PC 1 is KA.KAND.0J.HNZ on PC 2. Open them in a viewer, record them; PC 2's own servers send them on.",
+  "Send and Receive may use the same port 1567 on one PC (one port does both).",
+  "A channel PC 2 already receives from its own instrument is not taken from the network, so no data come twice and nothing is sent back and forth.",
+  "Data that arrive while Receive is off are noted in the Send tab's **Control** pane.",
+  "Over GCF a lost datagram is not sent again. A PC that must catch up after an outage can read PC 1's SeedLink server instead (**Add source**, PC 1's IP:18000).",
+]);
+H2("Send - GCF over UDP (port 1567, off)");
+P("For another SeismoVerse (above) or the earlier viewer on another computer. Tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**. On the other computer, in Network Control > **My Client**, tick **Receive UDP data**, add a UDP server with **this PC's IP address:1567**, then right-click it > **GCFPING** (answer **GCFACKN**) and **GCFSEND:B**. **Packet format**: keep **version 45** (numbered like the instruments' datagrams); **version 40** only for an older receiver that shows no data. **Channels up to 0** sends only the status blocks. The window shows **Clients** (with a **Time-out**: seconds left for a computer that asks, **None** for one added by hand), **Block Tx** (every datagram sent, with its number) and **Control**, like the earlier viewer's My Server page. If another program already uses port 1567 on this PC, choose another port (for example 1568) and use that on the other computer.");
+IMG("08_data_server_gcf.png", "Data server, Send tab: Send to a computer, and the Clients list with one computer added by hand.", 470);
 H2("Sending to a computer by hand");
 P("Normally the other computer asks for the data and appears in **Clients** by itself. To send all data to a computer **without it asking first**:");
 STEPS([
-  "On the **GCF over UDP** tab, type the other computer's **IP address** in **Send to a computer**, for example `192.168.1.20` (or `192.168.1.255` for every computer of that network).",
+  "On the **Send** tab, type the other computer's **IP address** in **Send to a computer**, for example `192.168.1.20` (or `192.168.1.255` for every computer of that network).",
   "Leave **Port** empty for **1567**, or type the port the other computer listens on.",
   "Click **Add**. The computer is saved at once and appears in **Clients** as **(added by hand)**.",
 ]);

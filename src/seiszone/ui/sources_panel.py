@@ -4,6 +4,8 @@
     address, kind, state with a colour dot, packets, age of the last packet; child rows per
     station with the packets the hub holds for it
   * "Gecko receiver :58772": the Kelunji Gecko recorders that connected IN to this PC
+  * "Receive :1567" (while Data server > Receive is on): the other computers - other SeismoVerse
+    PCs - whose data come in over GCF, one child row each
   * "SeedLink server :18000": the programs reading data FROM SeisZone
 
 refresh() (every second) only updates texts in place - rows are added or removed only when
@@ -47,7 +49,9 @@ KIND_TEXT = {"seedlink": "SeedLink", "gcf-udp": "GCF UDP", "gcf-tcp": "GCF TCP"}
 KEY_ROLE = Qt.UserRole + 1
 GECKO_KEY = ("gecko",)
 SERVER_KEY = ("server",)
-ROW_ICONS = {"source": "source", "gecko": "gecko", "server": "server", "station": "channel"}
+NET_KEY = ("net",)
+NET_PREFIX = "net:"                 # hub source id of the data from another computer (core/gcf_receiver)
+ROW_ICONS = {"source": "source", "gecko": "gecko", "net": "server", "server": "server", "station": "channel"}
 
 
 def _dot(color):
@@ -202,10 +206,13 @@ class SourcesPanel(QWidget):
         gecko, server = status.get("gecko") or {}, status.get("server") or {}
         self._update_old_service(gecko, server, now)
         rows = [self._source_row(src, status.get("sources") or {}, stats, now) for src in self.config.sources()]
+        n = len(rows)
         rows.append(self._gecko_row(gecko, stats, now))
+        net = status.get("gcf_client") or {}
+        if net.get("listening") or net.get("error") or net.get("senders"):
+            rows.append(self._net_row(net, stats, now))
         rows.append(self._server_row(server, now))
         self._sync(self.tree.invisibleRootItem(), rows)
-        n = len(rows) - 2
         receiving = sum(1 for r in rows[:n] if str(r["texts"][C_STATE]).startswith("receiving"))
         self.summary.setText(f"{receiving} of {n} source{'s' if n != 1 else ''} receiving")
         if GECKO_KEY in self._held and not self._offered and self._freeing is None and self._window_shown():
@@ -337,6 +344,36 @@ class SourcesPanel(QWidget):
                           str(sum(x.get("records", 0) for x in links)), f"{len(links)} linked"],
                 "children": children}
 
+    def _net_row(self, g, stats, now):
+        """Data from other computers (Data server > Receive), one child row per computer."""
+        if g.get("error"):
+            state = f"error - {g['error']}"
+        elif g.get("listening"):
+            state = "listening"
+        else:
+            state = "off"
+        children = []
+        senders = g.get("senders") or []
+        for x in senders:
+            ip = x.get("ip", "")
+            sending = bool(x.get("sending"))
+            stations = ", ".join(sorted(x.get("stations") or {})) or "-"
+            children.append({"key": ("net-link", ip), "state": "receiving" if sending else "waiting",
+                             "texts": [f"{ip}  {stations}", x.get("address", ""), "GCF in",
+                                       "receiving" if sending else "silent", str(x.get("blocks", 0)),
+                                       fmt_age(x.get("last"), now)],
+                             "tip": "\n".join(y for y in (
+                                 f"{x.get('software') or 'Another computer'} at {x.get('address', '')}",
+                                 f"Stations: {stations}", f"Channels: {x.get('channels', 0)}",
+                                 "Asked by this PC" if x.get("asked") else "Sends without being asked") if y)})
+        k = sum(1 for x in senders if x.get("sending"))
+        tip = (f"Other computers send their data to this PC on UDP port {g.get('port')} (Data server > Receive).\n"
+               f"Sending now: {k}")
+        return {"key": NET_KEY, "state": state, "fixed": True, "tip": tip,
+                "texts": [f"Receive :{g.get('port', '-')}", "this PC", "GCF in", state,
+                          str(int(g.get("blocks") or 0)), f"{k} sending"],
+                "children": children}
+
     def _server_row(self, s, now):
         if SERVER_KEY in self._waiting:
             state = WAITING_TEXT
@@ -445,6 +482,10 @@ class SourcesPanel(QWidget):
             match = [s for s in stats.values() if s.get("source") == f"gecko:{key[1]}"]
         elif key == GECKO_KEY:
             match = [s for s in stats.values() if str(s.get("source", "")).startswith("gecko:")]
+        elif key[0] == "net-link":
+            match = [s for s in stats.values() if s.get("source") == f"{NET_PREFIX}{key[1]}"]
+        elif key == NET_KEY:
+            match = [s for s in stats.values() if str(s.get("source", "")).startswith(NET_PREFIX)]
         else:
             match = []
         return sorted(s["sid"] for s in match)
@@ -471,7 +512,7 @@ class SourcesPanel(QWidget):
             m.addAction(theme.icon("remove"), "Remove...", self.remove_selected)
             m.addSeparator()
             m.addAction("Properties...", lambda: self.show_properties(key[1]))
-        elif key in (GECKO_KEY, SERVER_KEY) or (key and key[0] in ("gecko-link", "server-peer")):
+        elif key in (GECKO_KEY, SERVER_KEY, NET_KEY) or (key and key[0] in ("gecko-link", "server-peer", "net-link")):
             if key in self._held:
                 m.addSeparator()
                 m.addAction(FREE_ACTION_TEXT, self.free_ports).setEnabled(self._freeing is None)
@@ -579,6 +620,8 @@ class SourcesPanel(QWidget):
             return f"Source {src.get('name') or src.get('host', '')}", data
         if key and key[0] in ("gecko", "gecko-link"):
             return "Gecko receiver", status.get("gecko") or {}
+        if key and key[0] in ("net", "net-link"):
+            return "Data from other computers", status.get("gcf_client") or {}
         return "SeedLink server", status.get("server") or {}
 
     def show_properties(self, sid=None, key=None):

@@ -124,7 +124,8 @@ def test_protocol_blocks_status_and_backfill(tmp_path):
         trailers = [gcf.scream_trailer(d, b.size) for d, b in zip(data, blocks)]
         assert [t[0] for t in trailers] == [45] * len(data) and all(len(d) == b.size + 65 for d, b in zip(data, blocks))
         assert [t[1] for t in trailers] == list(range(trailers[0][1], trailers[0][1] + len(data)))
-        assert {t[2] for t in trailers if t[2].startswith("KAND-HN0J")} == {"KAND-HN0J/KA.KAND/SeismoVerse"}
+        # the channel's own SEED name in every datagram (2.5.0: another SeismoVerse keeps it)
+        assert {t[2] for t in trailers if t[2].startswith("KAND-HN0J")} == {"KAND-HN0JZ0/KA.KAND.0J.HNZ/SeismoVerse"}
         status = [b.status_text for b in blocks if b.is_status]
         assert len(status) == 1 and status[0].startswith("SeismoVerse ") and "KA.KAND KANGSABATI DOWN" in status[0]
         assert "seedlink=18000" in status[0] and "KAND HN0JZ0 = KA.KAND.0J.HNZ" in status[0]

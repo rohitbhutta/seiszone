@@ -102,17 +102,19 @@ pump(0.6)
 shot(exp, "06_export.png")
 
 config.update_section("gcf_server", {"enabled": True, "clients": ["192.168.1.20:1567"]})  # one added by hand
+config.update_section("gcf_client", {"enabled": True, "servers": ["192.168.0.113:1567"]})   # one asked
 srv = win.open_data_server()
 srv.resize(820, 800)
 pump(0.6)
-tabs = srv.findChildren(__import__("PySide6.QtWidgets", fromlist=["QTabWidget"]).QTabWidget)
-if tabs:
-    tabs[0].setCurrentIndex(1)
-    pump(0.4)
-    shot(srv, "07_data_server_seedlink.png")
-    tabs[0].setCurrentIndex(0)
-    pump(0.4)
-    shot(srv, "08_data_server_gcf.png")
+srv.tabs.setCurrentIndex(server_window.TAB_SEEDLINK)
+pump(0.4)
+shot(srv, "07_data_server_seedlink.png")
+srv.tabs.setCurrentIndex(server_window.TAB_GCF)
+pump(0.4)
+shot(srv, "08_data_server_gcf.png")
+srv.tabs.setCurrentIndex(server_window.TAB_RECEIVE)
+pump(0.4)
+shot(srv, "08_data_server_receive.png")
 
 from seiszone import VERSION  # noqa: E402
 from seiszone.core.updater import Release  # noqa: E402

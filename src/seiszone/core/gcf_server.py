@@ -1,7 +1,13 @@
-"""SeisZone's own GCF data server: another computer on the network pulls every channel SeisZone
-receives, over UDP, the way it pulls from a Guralp digitiser or from the earlier viewer's own
-server (config["gcf_server"], default port 1567, off until the user switches it on - the earlier
-viewer on the same PC uses that port too, and only one program can own it).
+"""SeisZone's own GCF data server: another computer on the network gets every channel SeisZone
+receives, over UDP - another SeismoVerse (its Receive side, core/gcf_receiver.py), or any program
+that pulls from a Guralp digitiser or from the earlier viewer's own server (config["gcf_server"],
+default port 1567, off until the user switches it on - the earlier viewer on the same PC uses
+that port too, and only one program can own it).
+
+The receiver of this PC can share the socket (attach): the server answers the requests
+(GCFPING, GCFSEND, GCFSTOP) and hands every other datagram - data that other computers send to
+this PC, and their answers - to self.receiver. Data arriving while nothing receives is noted
+once per computer (Control), so the user sees why it is not used.
 
 Protocol (the server side of core/gcf_link.py; core/gcf.py describes the blocks and datagrams;
 text replies end in a zero byte, as the earlier viewer's own server sends them):
@@ -39,6 +45,10 @@ PIECE_IDLE s is sent as it is). A piece starts at its first sample on the block-
 to one second at the very start of a piece is not sent, and times are rounded to the nearest
 sample (at most half a sample). Rates GCF has no code for (below 1 sps other than 0.1 / 0.125 /
 0.2 / 0.25 / 0.5) are not sent.
+
+Source name in every datagram: "<system id>-<stream id>/<SEED name>/SeismoVerse"
+(KAND-HN0JZ0/KA.KAND.0J.HNZ/SeismoVerse), so a SeismoVerse that receives it keeps the exact
+channel name (core/gcf_receiver.seed_name).
 
 GCF names: a channel received over GCF keeps its digitiser's system id and stream id. Any other
 channel gets the station code as system id and band + instrument + location + component + tap
@@ -150,12 +160,19 @@ class _Piece:
         self.used = now
 
 
+NAME_MAX = 47             # longest source name that fits both datagram versions (v40: 48 bytes)
+
+
 def source_name(sid, ids):
-    """Source name in a datagram's trailer, like the instruments' "A46D-ACC/Ainstrument/FMUS-A46D":
-    <system id>-<stream without component and tap>/<NET.STA>/SeismoVerse."""
+    """Source name in a datagram's trailer, laid out like the instruments' "A46D-ACC/Ainstrument/
+    FMUS-A46D" (source / place / host): <system id>-<stream id>/<SEED name>/SeismoVerse. The SEED
+    name lets another SeismoVerse keep the channel's own name; a name too long for the trailer
+    has NET.STA only (the receiver then takes the names from the status blocks)."""
     system, stream = ids
-    prefix = stream[:-2] if len(stream) > 2 else stream
-    return f"{system}-{prefix}/{'.'.join(sid.split('.')[:2])}/{HOST_NAME}"
+    name = f"{system}-{stream}/{sid}/{HOST_NAME}"
+    if len(name) > NAME_MAX:
+        name = f"{system}-{stream}/{'.'.join(sid.split('.')[:2])}/{HOST_NAME}"[:NAME_MAX]
+    return name
 
 
 class _Channel:
@@ -181,6 +198,8 @@ class GcfServer(asyncio.DatagramProtocol):
         self.gcf_names = dict(gcf_names or {})      # sid -> (system id, stream id) of GCF sources
         self.protocol = protocol if protocol in gcf.SCREAM_VERSIONS else DEFAULT_PROTOCOL
         self.transport = None
+        self.receiver = None         # GcfReceiver sharing this socket (gets the datagrams that are not requests)
+        self._unheard = set()        # computers whose data arrived while nothing received them (noted once)
         self.clients = {}            # (ip, port) -> {"params", "since", "last", "blocks", "fixed"}
         self.control = []            # [text] like the earlier viewer's Control box
         self.tx = collections.deque(maxlen=TX_LINES)   # [text] like the earlier viewer's Block Tx box
@@ -225,8 +244,18 @@ class GcfServer(asyncio.DatagramProtocol):
 
     # ------------------------------------------------------------------ protocol
     def datagram_received(self, data, addr):
-        cmd = bytes(data[:64]).strip(b" \t\r\n\0").upper()
+        # a request is a short text; anything longer is data (a block may start with "GCF" too)
+        cmd = bytes(data[:64]).strip(b" \t\r\n\0").upper() if len(data) <= 64 else b""
         now = time.time()
+        if not cmd.startswith((b"GCFPING", b"GCFSEND", b"GCFSTOP")):
+            if self.receiver is not None:
+                self.receiver.datagram_received(data, addr)      # data of another computer, or its answer
+            elif not cmd.startswith(b"GCF") and addr[0] not in self._unheard:
+                self._unheard.add(addr[0])
+                self._note(f"{addr[0]}:{addr[1]} sends data to this PC, but this PC does not receive "
+                           "(Data server > Receive: tick \"Receive data from other computers\")")
+                log.info("GCF server: data from %s:%d arrive, but receiving is off", addr[0], addr[1])
+            return
         if cmd.startswith(b"GCFPING"):
             self._send(gcf.ACKN, addr)
             if addr in self.clients:

@@ -53,6 +53,14 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   installed and running on this PC since 14:41; its daily update check works. Next update: raise the version, build,
   `python installer/publish.py --notes-file notes.md` (dry run first).
 
+* **2026-12-01 late night - 2.5.0 = two SeismoVerse PCs through the Data server, on local branch
+  release/data-server-2.4.0, NOT pushed; 409 passed, 1 skipped (408 in the full run + the port test added after it):** the user's aim is SeismoVerse <-> SeismoVerse
+  like the earlier viewer's My Server / My Client (NOT SeismoVerse <-> the earlier viewer). New
+  Receive tab (core/gcf_receiver.py, config gcf_client, off by default, port 1567, shares the Send
+  socket on the same port): pushed data ("Send to a computer" on PC 1) and "Ask a computer for its
+  data" (pull); exact SEED names travel in every datagram. Setup SHA-256 e7cf19de...142e.
+  Report docs/reports/2026-12-01-two-seismoverse-pcs.md. Next: the user tries it on two PCs.
+
 * **2026-12-01 night - 2.4.0 = Data server phase 1, built on local branch
   release/data-server-2.4.0 (includes 2.3.1), NOT pushed; 399 passed:** Scream-protocol datagrams (v45 default,
   v40 option; gcf.scream_packet), GCFACKN\0 / GCFNOSV\0, broadcast clients, 0 = status only,

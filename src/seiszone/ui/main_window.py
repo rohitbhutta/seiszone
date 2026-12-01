@@ -278,7 +278,7 @@ class MainWindow(QMainWindow):
     def _build_status_bar(self):
         sb = self.statusBar()
         self.st = {}
-        for key in ("sources", "gecko", "server", "gcf_server", "recording", "disk", "clock"):
+        for key in ("sources", "gecko", "server", "gcf_server", "gcf_client", "recording", "disk", "clock"):
             lab = QLabel()
             sb.addPermanentWidget(lab)
             self.st[key] = lab
@@ -397,6 +397,20 @@ class MainWindow(QMainWindow):
             self.st["gcf_server"].hide()
         if gs.get("error") or gs.get("listening"):
             self.st["gcf_server"].show()
+
+        gr = status.get("gcf_client") or {}
+        sending = [x for x in gr.get("senders") or [] if x.get("sending")]
+        if gr.get("error"):
+            self._set(self.st["gcf_client"], f"Receive :{gr.get('port')} - not receiving", c["danger"], gr["error"])
+        elif gr.get("listening"):
+            k = len(sending)
+            self._set(self.st["gcf_client"], f"Receive :{gr.get('port')} - {k} computer{'s' if k != 1 else ''}",
+                      c["ok"] if k else None, "\n".join(x.get("address", "") for x in sending)
+                      or "Waiting for data from other computers (Data server window > Receive)")
+        else:
+            self.st["gcf_client"].hide()
+        if gr.get("error") or gr.get("listening"):
+            self.st["gcf_client"].show()
 
         rec = [x for x in sessions if x.get("state") == "recording"]
         if rec:

@@ -1,15 +1,22 @@
-"""DataServerWindow: SeisZone's two data servers in one window, one tab each (like the "My Server"
-page of the user's earlier viewer: switch, port, Clients, Control).
+"""DataServerWindow: how SeismoVerse shares data with other computers, in one window (like the
+Network Control of the user's earlier viewer: its "My Server" and "My Client" pages):
 
-  * GCF over UDP (core/gcf_server.py, port 1567, off by default): for the earlier viewer -
-    Network Control > right-click > Add UDP Server > <this PC's IP>:1567.
+  * Send - GCF over UDP (core/gcf_server.py, port 1567, off by default): every channel to other
+    computers - another SeismoVerse (its Receive tab), or the earlier viewer (Network Control >
+    right-click > Add UDP Server > <this PC's IP>:1567).
+  * Receive - GCF over UDP (core/gcf_receiver.py, port 1567, off by default): the data other
+    SeismoVerse PCs send here (this PC is in their "Send to a computer" list), and the data of the
+    computers this PC asks ("Ask a computer for its data", config["gcf_client"]["servers"],
+    saved at once like "Send to a computer"). The channels keep their own names. Send and
+    Receive may use the same port (one socket, as on the earlier viewer).
   * SeedLink over TCP (core/seedlink_server.py, port 18000, on by default): for SeisZone,
     SeisComP, Swarm, ObsPy ... - Add source / server <this PC's IP>:18000. A SeedLink client asks
     again for what it missed, so its data are backfilled after an outage - from the disk buffer
     (core/packet_store.py, "Keep on disk" days) also after hours away and across restarts.
 
-Settings are saved in config["gcf_server"] and config["seedlink_server"] (its "Listen on" and
-"Organization" stay in Settings > SeedLink server) and applied at once (Apply).
+Settings are saved in config["gcf_server"], config["gcf_client"] and config["seedlink_server"]
+(its "Listen on" and "Organization" stay in Settings > SeedLink server) and applied at once
+(Apply).
 
 GCF tab, "Send to a computer": the user types another computer's IP address (and port, empty =
 1567; a broadcast address such as 255.255.255.255 or 192.168.0.255 works too) and clicks Add:
@@ -35,6 +42,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
+from ..core.gcf_receiver import RECEIVING
 from ..core.gcf_server import DEFAULT_PORT, DEFAULT_PROTOCOL, client_list, parse_client
 from . import theme
 from .settings_dialog import parse_port
@@ -45,7 +53,8 @@ COLUMNS = ("Client", "Params", "Time-out", "Connected since", "Last request", "B
 PROTOCOLS = ((45, "Version 45 - like the instruments (recommended)"),
              (40, "Version 40 - for older receivers"))
 SL_COLUMNS = ("Client", "Stations", "Connected since", "Packets sent")
-TAB_GCF, TAB_SEEDLINK = range(2)
+RX_COLUMNS = ("Computer", "How", "State", "Stations", "Channels", "Blocks", "Last data")
+TAB_GCF, TAB_RECEIVE, TAB_SEEDLINK = range(3)
 WHEN = "%d-%m-%Y %H:%M:%S"
 
 
@@ -107,6 +116,22 @@ def _ip_list(ips, port):
     return " or ".join(f"<b>{ip}:{port}</b>" for ip in ips) if ips else f"<b>this PC's IP:{port}</b>"
 
 
+def _age(t, now):
+    if not t:
+        return "-"
+    s = max(0.0, now - t)
+    if s < 120:
+        return f"{s:.0f} s ago"
+    if s < 7200:
+        return f"{s / 60:.0f} min ago"
+    return time.strftime(WHEN, time.localtime(t))
+
+
+def _stations_text(stations):
+    """KA.KAND (KANGSABATI DOWN), KA.KDT for the Receive tab."""
+    return ", ".join(f"{k} ({v})" if v else k for k, v in sorted((stations or {}).items())) or "-"
+
+
 def _size(n):
     if n is None:
         return "?"
@@ -150,13 +175,15 @@ class DataServerWindow(QDialog):
         self._lines = None
         self._tx_lines = None
         self._sl_lines = None
+        self._rx_lines = None
 
         self.error = QLabel()
         self.error.setWordWrap(True)
         self.error.setStyleSheet(f"color: {c['danger']}; font-weight: 600;")
         self.error.hide()
         self.tabs = QTabWidget()
-        self.tabs.addTab(_scrolling(self._gcf_tab()), "GCF over UDP (earlier viewer)")
+        self.tabs.addTab(_scrolling(self._gcf_tab()), "Send - GCF over UDP")
+        self.tabs.addTab(_scrolling(self._receive_tab()), "Receive - GCF over UDP")
         self.tabs.addTab(_scrolling(self._seedlink_tab()), "SeedLink over TCP")
 
         self.apply_button = QPushButton("Apply")
@@ -168,7 +195,7 @@ class DataServerWindow(QDialog):
         lay.addWidget(self.error)
         lay.addWidget(self.tabs, 1)
         lay.addWidget(box)
-        for w in (self.port, self.sl_port):
+        for w in (self.port, self.rx_port, self.sl_port):
             w.textEdited.connect(self.error.hide)
 
         self.setMinimumSize(480, 360)      # the tabs scroll below this; the window fits any screen
@@ -177,7 +204,7 @@ class DataServerWindow(QDialog):
         self.timer.start(1000)
         self.refresh()
 
-    # ------------------------------------------------------------------ the two tabs
+    # ------------------------------------------------------------------ the tabs
     def _gcf_tab(self):
         s = self.config.get("gcf_server") or {}
         w = QWidget()
@@ -288,6 +315,88 @@ class DataServerWindow(QDialog):
         lay.addLayout(panes, 1)
         return w
 
+    def _receive_tab(self):
+        r = self.config.get("gcf_client") or {}
+        w = QWidget()
+        self.rx_enabled = QCheckBox("Receive data from other computers (GCF over UDP)")
+        self.rx_enabled.setChecked(bool(r.get("enabled", False)))
+        self.rx_port = QLineEdit(str(r.get("port") or DEFAULT_PORT))
+        self.rx_port.setFixedWidth(90)
+        self.rx_port.setToolTip("The UDP port the other computers send to (usually 1567). It may be the same "
+                                "port as Send: then one port does both.")
+        form = QFormLayout()
+        form.addRow("", self.rx_enabled)
+        row = QHBoxLayout()
+        row.addWidget(self.rx_port)
+        row.addStretch(1)
+        form.addRow("UDP port", row)
+        self.rx_state = QLabel()
+        self.rx_state.setWordWrap(True)
+        self.rx_how = QLabel()
+        self.rx_how.setWordWrap(True)
+        self.rx_how.setTextFormat(Qt.RichText)
+        # a computer this PC asks for its data
+        self.ask_ip = QLineEdit()
+        self.ask_ip.setPlaceholderText("IP address of the other SeismoVerse PC, e.g. 192.168.0.199")
+        self.ask_ip.setToolTip("This PC asks that computer for all its data (it needs Send switched on there; "
+                               "nothing has to be added on that computer).")
+        self.ask_ip.setClearButtonEnabled(True)
+        self.ask_port = QLineEdit()
+        self.ask_port.setPlaceholderText(str(DEFAULT_PORT))
+        self.ask_port.setFixedWidth(90)
+        self.ask_button = QPushButton(theme.icon("add"), "Add")
+        self.ask_button.setToolTip("Ask this computer for all its data from now on")
+        self.ask_button.clicked.connect(self.add_server)
+        self.ask_edit = QPushButton("Edit...")
+        self.ask_edit.setToolTip("Change the address or port of the computer selected below (only those asked "
+                                 "by this PC)")
+        self.ask_edit.clicked.connect(lambda _=False: self.edit_server())
+        self.ask_remove = QPushButton(theme.icon("remove"), "Remove")
+        self.ask_remove.setToolTip("Stop asking the computer selected below (only those asked by this PC)")
+        self.ask_remove.clicked.connect(self.remove_server)
+        for b in (self.ask_button, self.ask_edit, self.ask_remove):
+            b.setAutoDefault(False)
+        self.ask_ip.returnPressed.connect(self.add_server)
+        self.ask_port.returnPressed.connect(self.add_server)
+        for e in (self.ask_ip, self.ask_port):
+            e.textEdited.connect(self.error.hide)
+        ask_row = QHBoxLayout()
+        ask_row.addWidget(QLabel("Ask a computer for its data"))
+        ask_row.addWidget(self.ask_ip, 1)
+        ask_row.addWidget(QLabel("Port"))
+        ask_row.addWidget(self.ask_port)
+        ask_row.addWidget(self.ask_button)
+        ask_row.addWidget(self.ask_edit)
+        ask_row.addWidget(self.ask_remove)
+        self.ask_note = QLabel()
+        self.ask_note.setWordWrap(True)
+        self.ask_note.hide()
+        self.rx_computers = _table(RX_COLUMNS)
+        self.rx_computers.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.rx_computers.setSelectionBehavior(QAbstractItemView.SelectRows)
+        head = self.rx_computers.horizontalHeader()
+        for col in range(len(RX_COLUMNS)):          # the texts in full; the stations take the rest
+            head.setSectionResizeMode(col, QHeaderView.Stretch if col == 3 else QHeaderView.ResizeToContents)
+        self.rx_hint = QLabel(
+            "Computers you ask are asked again every 20 s and stay until you select them and click Remove. "
+            "Computers that send to this PC without being asked appear by themselves. Their channels keep "
+            "their own names and show in Channels and Sources like your own: view, record and send them on.")
+        self.rx_hint.setWordWrap(True)
+        self.rx_hint.setStyleSheet(f"color: {theme.COLORS['muted']};")
+        self.rx_control = _log_box()
+        lay = QVBoxLayout(w)
+        lay.addLayout(form)
+        lay.addWidget(self.rx_state)
+        lay.addWidget(self.rx_how)
+        lay.addLayout(ask_row)
+        lay.addWidget(self.ask_note)
+        lay.addWidget(QLabel("Computers"))
+        lay.addWidget(self.rx_computers, 1)
+        lay.addWidget(self.rx_hint)
+        lay.addWidget(QLabel("Control"))
+        lay.addWidget(self.rx_control, 1)
+        return w
+
     def _seedlink_tab(self):
         s = self.config.get("seedlink_server") or {}
         w = QWidget()
@@ -351,6 +460,12 @@ class DataServerWindow(QDialog):
         if not 1 <= port <= 65535:
             raise ValueError(TAB_GCF, "The port must be a number from 1 to 65535.")
         try:
+            rx_port = int(self.rx_port.text().strip())
+        except ValueError:
+            rx_port = 0
+        if not 1 <= rx_port <= 65535:
+            raise ValueError(TAB_RECEIVE, "The port must be a number from 1 to 65535.")
+        try:
             sl_port = parse_port(self.sl_port.text(), "The SeedLink port")
         except ValueError as e:
             raise ValueError(TAB_SEEDLINK, str(e)) from None
@@ -360,6 +475,7 @@ class DataServerWindow(QDialog):
             raise ValueError(TAB_SEEDLINK, f"Port {sl_port} is the Gecko receiver's port: choose another one "
                                            "(the usual SeedLink port is 18000).")
         old = self.config.get("gcf_server") or {}
+        rx_old = self.config.get("gcf_client") or {}
         sl_old = dict(self.config.get("seedlink_server") or {})
         sl_old.update({"enabled": self.sl_enabled.isChecked(), "port": sl_port,
                        "buffer_days": self.sl_days.value()})
@@ -368,6 +484,8 @@ class DataServerWindow(QDialog):
         return {"gcf_server": {"enabled": self.enabled.isChecked(), "bind": old.get("bind") or "0.0.0.0",
                                "port": port, "max_rate": self.max_rate.value(),
                                "protocol": int(self.protocol.currentData() or DEFAULT_PROTOCOL)},
+                "gcf_client": {"enabled": self.rx_enabled.isChecked(), "bind": rx_old.get("bind") or "0.0.0.0",
+                               "port": rx_port},
                 "seedlink_server": sl_old}
 
     def apply(self):
@@ -396,8 +514,8 @@ class DataServerWindow(QDialog):
         return [f"{ip}:{port}" for ip, port in
                 client_list((self.config.get("gcf_server") or {}).get("clients"))]
 
-    def _show_error(self, text):
-        self.tabs.setCurrentIndex(TAB_GCF)
+    def _show_error(self, text, tab=TAB_GCF):
+        self.tabs.setCurrentIndex(tab)
         self.error.setText(text)
         self.error.show()
 
@@ -511,10 +629,129 @@ class DataServerWindow(QDialog):
         self.add_note.show()
         return True
 
+    # ------------------------------------------------------------------ computers this PC asks (Receive)
+    def _asked(self):
+        """["ip:port"] of the computers this PC asks for their data (the saved list)."""
+        return [f"{ip}:{port}" for ip, port in
+                client_list((self.config.get("gcf_client") or {}).get("servers"))]
+
+    def _save_asked(self, servers):
+        self.config.update_section("gcf_client", {"servers": list(servers)})
+        log.info("GCF receiver: computers asked for their data: %s", ", ".join(servers) or "none")
+        try:
+            self.engine.apply_settings()
+        except Exception:
+            log.exception("applying the computers to ask failed")
+        QTimer.singleShot(300, self.refresh)
+
+    def _ask_note(self, text, color):
+        self.ask_note.setText(text)
+        self.ask_note.setStyleSheet(f"color: {color};")
+        self.ask_note.show()
+
+    def add_server(self):
+        """Ask the typed computer for its data from now on (saved at once)."""
+        try:
+            ip, port = parse_client(self.ask_ip.text(), self.ask_port.text())
+        except ValueError as e:
+            self._show_error(str(e), TAB_RECEIVE)
+            return False
+        key = f"{ip}:{port}"
+        asked = self._asked()
+        if key in asked:
+            self._show_error(f"{key} is already in the list.", TAB_RECEIVE)
+            return False
+        if ip in self._ips:
+            self._show_error(f"{ip} is this PC: type the other computer's address.", TAB_RECEIVE)
+            return False
+        self.error.hide()
+        self._save_asked(asked + [key])
+        self.ask_ip.clear()
+        self.ask_port.clear()
+        c = theme.COLORS
+        st = (self.engine.status() or {}).get("gcf_client") or {}
+        if not st.get("listening") and not self.rx_enabled.isChecked() and self.ask_receive_on(key):
+            self.rx_enabled.setChecked(True)        # nothing is asked while receiving is off
+            self.apply()
+            st = {"listening": True}
+        if st.get("listening"):
+            self._ask_note(f"{key} added: this PC asks it for its data now (its Send must be switched on).", c["ok"])
+        else:
+            self._ask_note(f"{key} added. It is asked once receiving is on: tick \"Receive data from other "
+                           "computers\" above and click Apply.", c["warn"])
+        return True
+
+    def ask_receive_on(self, key):
+        """True when the user wants receiving switched on now (it is off, so the computer just added
+        would not be asked)."""
+        ans = QMessageBox.question(
+            self, "Data server",
+            f"Receiving is off, so {key} is not asked for its data yet.\n\nSwitch it on now (\"Receive data from "
+            "other computers\")?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        return ans == QMessageBox.Yes
+
+    def _selected_computer(self):
+        rows = self.rx_computers.selectionModel().selectedRows() if self.rx_computers.selectionModel() else []
+        if not rows:
+            return None
+        item = self.rx_computers.item(rows[0].row(), 0)
+        return item.text() if item is not None else ""
+
+    def edit_server(self, new_text=None):
+        """Change the address / port of the computer selected in Computers (one this PC asks;
+        saved at once). new_text: the new "ip:port" (None: ask)."""
+        key = self._selected_computer()
+        if key is None:
+            self._show_error("Select a computer in Computers first, then click Edit.", TAB_RECEIVE)
+            return False
+        asked = self._asked()
+        if key not in asked:
+            self._show_error(f"{key} sends without being asked: change it on that computer (Send) instead.",
+                             TAB_RECEIVE)
+            return False
+        if new_text is None:
+            new_text, ok = QInputDialog.getText(self, "Edit computer",
+                                                "IP address and port of the computer, e.g. 192.168.0.199:1567",
+                                                text=key)
+            if not ok:
+                return False
+        try:
+            ip, port = parse_client(new_text)
+        except ValueError as e:
+            self._show_error(str(e), TAB_RECEIVE)
+            return False
+        new = f"{ip}:{port}"
+        if new != key and new in asked:
+            self._show_error(f"{new} is already in the list.", TAB_RECEIVE)
+            return False
+        self.error.hide()
+        asked[asked.index(key)] = new
+        self._save_asked(asked)
+        self._ask_note(f"{key} changed to {new}.", theme.COLORS["muted"])
+        return True
+
+    def remove_server(self):
+        """Stop asking the computer selected in Computers (one this PC asks)."""
+        key = self._selected_computer()
+        if key is None:
+            self._show_error("Select a computer in Computers first, then click Remove.", TAB_RECEIVE)
+            return False
+        asked = self._asked()
+        if key not in asked:
+            self._show_error(f"{key} sends without being asked: remove this PC from its \"Send to a computer\" "
+                             "list on that computer.", TAB_RECEIVE)
+            return False
+        self.error.hide()
+        asked.remove(key)
+        self._save_asked(asked)
+        self._ask_note(f"{key} removed: it is told to stop sending.", theme.COLORS["muted"])
+        return True
+
     # ------------------------------------------------------------------ live state
     def refresh(self):
         status = self.engine.status() or {}
         self._refresh_gcf(status.get("gcf_server") or {})
+        self._refresh_receive(status.get("gcf_client") or {})
         self._refresh_seedlink(status.get("server") or {})
 
     def _state(self, label, text, color):
@@ -525,11 +762,13 @@ class DataServerWindow(QDialog):
         c = theme.COLORS
         port = st.get("port") or self.port.text()
         self.how.setText(
-            f"On the other computer (same network) add this PC as a UDP server: {_ip_list(self._ips, port)}."
-            "<br>Earlier viewer: Network Control &gt; My Client &gt; tick Receive UDP data &gt; right-click &gt; "
-            "Add UDP Server, then right-click it &gt; GCFPING (answer GCFACKN) and GCFSEND:B. "
-            "SeismoVerse: Add source (it then reads this PC's SeedLink server too, with the exact "
-            "channel names and the data missed during an outage).<br>"
+            f"This PC sends from {_ip_list(self._ips, port)}.<br>"
+            "<b>To another SeismoVerse PC:</b> type its IP address in \"Send to a computer\" below and click Add "
+            "(that PC ticks Data server &gt; Receive &gt; \"Receive data from other computers\"), "
+            f"or on that PC type {_ip_list(self._ips, port)} in Receive &gt; \"Ask a computer for its data\". "
+            "Its channels then have the same names as here.<br>"
+            "Earlier viewer: Network Control &gt; My Client &gt; tick Receive UDP data &gt; right-click &gt; "
+            "Add UDP Server, then right-click it &gt; GCFPING (answer GCFACKN) and GCFSEND:B.<br>"
             "Only one program on a PC can use a port: if the earlier viewer runs on this PC with "
             "port 1567, choose another port here (for example 1568) and type that on the other computer.")
         fixed = list(st.get("fixed") if "fixed" in st else self._fixed())
@@ -573,6 +812,60 @@ class DataServerWindow(QDialog):
                     break
         self._lines = _show_lines(self.control, st.get("control") or [], self._lines)
         self._tx_lines = _show_lines(self.block_tx, st.get("tx") or [], self._tx_lines)
+
+    def _refresh_receive(self, st):
+        c = theme.COLORS
+        now = time.time()
+        port = st.get("port") or self.rx_port.text()
+        self.rx_how.setText(
+            f"Other computers send to {_ip_list(self._ips, port)}. Two ways, both need Data server &gt; Send "
+            "switched on at the other SeismoVerse PC:<br>"
+            "1. On the other PC, type this PC's IP address in Send &gt; \"Send to a computer\" and click Add: its "
+            "data come here without asking.<br>"
+            "2. Or type the other PC's IP address below in \"Ask a computer for its data\": this PC asks it "
+            "(nothing to add on the other PC).")
+        asked = list(st.get("servers") if "servers" in st else self._asked())
+        senders = st.get("senders") or []
+        sending = [x for x in senders if x.get("sending")]
+        if st.get("error"):
+            self._state(self.rx_state, f"Not receiving: {st['error']}", c["danger"])
+        elif st.get("listening"):
+            k = len(sending)
+            shared = " (the same port as Send)" if st.get("shared") else ""
+            self._state(self.rx_state, f"Receiving on UDP port {port}{shared} - {k} computer{'s' if k != 1 else ''} "
+                                       f"sending, {int(st.get('blocks') or 0)} blocks received", c["ok"])
+        elif asked:
+            n = len(asked)
+            self._state(self.rx_state, f"Receiving is off, so the {n} computer{'s' if n != 1 else ''} below "
+                                       f"{'is' if n == 1 else 'are'} not asked and data sent to this PC are not used. "
+                                       "Tick \"Receive data from other computers\" above and click Apply.", c["warn"])
+        else:
+            self._state(self.rx_state, "Receiving is off.", c["muted"])
+        by_ip = {x.get("ip"): x for x in senders}
+        states = {a.get("address"): a for a in st.get("asked") or []}
+        rows, shown = [], set()
+        for addr in asked:
+            ip = addr.rsplit(":", 1)[0]
+            x = by_ip.get(ip) or {}
+            a = states.get(addr) or {}
+            state = a.get("state") or ("waiting: receiving is off" if not st.get("listening") else "asking")
+            rows.append((addr, "asked by this PC", state, _stations_text(x.get("stations")),
+                         str(x.get("channels", 0)), str(x.get("blocks", 0)), _age(x.get("last"), now)))
+            shown.add(ip)
+        for x in senders:
+            if x.get("ip") in shown:
+                continue
+            rows.append((x.get("address", ""), "sends without asking",
+                         RECEIVING if x.get("sending") else "silent", _stations_text(x.get("stations")),
+                         str(x.get("channels", 0)), str(x.get("blocks", 0)), _age(x.get("last"), now)))
+        picked = self._selected_computer()
+        _fill(self.rx_computers, rows)
+        if picked is not None:
+            for r, cells in enumerate(rows):
+                if cells[0] == picked:
+                    self.rx_computers.selectRow(r)
+                    break
+        self._rx_lines = _show_lines(self.rx_control, st.get("control") or [], self._rx_lines)
 
     def _refresh_seedlink(self, st):
         c = theme.COLORS

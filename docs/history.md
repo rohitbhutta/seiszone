@@ -4,6 +4,38 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-01 late night - 2.5.0: two SeismoVerse PCs through the Data server (NOT pushed)
+
+* The user corrected the aim: not SeismoVerse <-> the earlier viewer, but **two SeismoVerse PCs**
+  connected the way the earlier viewer's Network Control does (My Server on one PC, My Client on
+  the other), through SeismoVerse's own Data server. "Apply this ... fix everything."
+* Found: 2.4.0 could only send. Nothing in SeismoVerse received data pushed to it ("Send to a
+  computer" sent to a port nobody listened on), and pulling by Add source IP:1567 only worked by
+  switching to the other PC's SeedLink server (one station per source over GCF).
+* New core/gcf_receiver.py GcfReceiver: config gcf_client {enabled, bind, port 1567, servers};
+  receives pushed data and asks the computers in "servers" (GCFPING + GCFSEND:B, again every 20 s,
+  GCFSTOP x2 on removal / off); shares the GCF server's socket on the same port (attach: the
+  server forwards every non-request datagram), else its own (a request then gets GCFNOSV); exact
+  SEED names from the datagram name (gcf_server.source_name now
+  "<system>-<stream>/<NET.STA.LOC.CHA>/SeismoVerse"), site names from the status blocks; each
+  block used once (push + pull); channels this PC gets from its own sources are not taken
+  (no doubles, no ping-pong between two PCs); states asking / answered / receiving / refused /
+  no answer / no data. Hub source id "net:<ip>".
+* GcfServer: requests only from datagrams <= 64 bytes; other datagrams go to the receiver, or a
+  Control note "... sends data to this PC, but this PC does not receive".
+* Engine: _open_receiver / _close_receiver (closed before the server changes; a closed socket is
+  freed with one loop turn before the port is opened again), status "gcf_client", retries, log
+  line. UI: Data server tabs Send / Receive / SeedLink; Receive tab (switch, port, Ask a computer
+  for its data with Add / Edit / Remove, Computers table, Control, "switch it on?" question);
+  Sources row "Receive :1567" with a child per computer; status bar "Receive :1567 - N computers".
+* Docs: user guide "Two SeismoVerse PCs", manual section + Receive screenshot (30 pages; headings
+  no longer left alone at a page bottom: make_pdf keep_headings), report
+  docs/reports/2026-12-01-two-seismoverse-pcs.md. Version 2.5.0.
+* Tests: tests/test_gcf_receiver.py (9, two engines on loopback included); UI test for the Receive
+  tab. Full run: 409 passed, 1 skipped (408 in the full run + the port test added after it). Built 23:30: build/dist/SeismoVerseSetup.exe 68.9 MB,
+  SHA-256 e7cf19de24068f25aead4800663bd104047bd52a8b7f498f544be2472c69142e. Committed on local branch release/data-server-2.4.0; not pushed.
+* Not yet tried between two real PCs (the user's test). Phase 2 (TCP gap recovery) not started.
+
 ## 2026-12-01 night - 2.4.0: Data server phase 1, like the earlier viewer's My Server (NOT pushed)
 
 * The user's OK: "Yes, start phase 1". Still: don't push.

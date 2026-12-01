@@ -70,6 +70,9 @@ DEFAULTS = {
     "gcf_server": {"enabled": False, "bind": "0.0.0.0", "port": 1567, "max_rate": 1000,
                    "protocol": 45,      # datagram version: 45 like the instruments, or 40 (older receivers)
                    "clients": []},      # ["ip:port"]: computers it sends to without being asked (added by hand)
+    # data other computers send to this PC (another SeismoVerse's GCF server): pushed to it, or asked for
+    "gcf_client": {"enabled": False, "bind": "0.0.0.0", "port": 1567,
+                   "servers": []},      # ["ip:port"]: computers this PC asks for their data
     "recording": {"folder": "", "file_minutes": 60, "layout": "channel"},
     "buffer_minutes": 60,
     "view": {"window_seconds": 300, "filter": "none", "units": "counts", "scale": "auto",

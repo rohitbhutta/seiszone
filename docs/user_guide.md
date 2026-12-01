@@ -451,9 +451,12 @@ connected programs under **SeedLink server :18000**.
 ### The data server: this PC's data on another computer (UDP 1567 and TCP 18000)
 
 The **Data server** button (main window tool bar, also in the File menu) opens a window like the
-earlier viewer's "My Server" page. It has two tabs, one per server:
+earlier viewer's Network Control ("My Server" and "My Client" pages). It has three tabs:
 
-* **GCF over UDP (earlier viewer)**: port 1567, off until you switch it on (below).
+* **Send - GCF over UDP**: this PC's data to other computers, port 1567, off until you switch it
+  on (below) - like "My Server".
+* **Receive - GCF over UDP**: the data other SeismoVerse PCs send to this PC, port 1567, off until
+  you switch it on (below) - like "My Client".
 * **SeedLink over TCP**: port 18000, on by default. Every SeedLink program reads all of this PC's
   data from it: SeismoVerse (**Add source**, this PC's IP:18000), SeisComP, Swarm, ObsPy. A SeedLink
   client asks again for what it missed, so its data are backfilled after a network outage. The
@@ -470,6 +473,31 @@ earlier viewer's "My Server" page. It has two tabs, one per server:
   never touched. "off (memory only)" keeps only the last 1-2 hours, in memory. Below 2 GB free
   disk space the buffer pauses until there is room again.
 
+**Two SeismoVerse PCs (2.5.0).** PC 1 has the instruments, PC 2 should show the same channels.
+
+1. On **PC 1**: Data server > **Send**: tick **Send all data to other computers on the network
+   (GCF over UDP)** and press **Apply**.
+2. On **PC 2**: Data server > **Receive**: tick **Receive data from other computers (GCF over
+   UDP)** and press **Apply**.
+3. Then one of the two (both together also work; every block is used once):
+   * **PC 1 sends without being asked**: on PC 1, Send > **Send to a computer**: type PC 2's IP
+     address (Port empty = 1567) and click **Add**;
+   * **PC 2 asks for the data**: on PC 2, Receive > **Ask a computer for its data**: type PC 1's IP
+     address and click **Add**. PC 2 asks again every 20 seconds; Remove tells PC 1 to stop.
+4. Within seconds PC 2's Receive tab lists PC 1 under **Computers** (How, State **receiving**,
+   Stations with their site names, Channels, Blocks, Last data); the Sources panel has a row
+   **Receive :1567** with PC 1 under it, and the status bar shows **Receive :1567 - 1 computer**.
+   The channels keep their own names (KA.KAND.0J.HNZ on PC 1 is KA.KAND.0J.HNZ on PC 2): open them
+   in a viewer, record them, and PC 2's own servers send them on.
+
+Good to know: both PCs may send and receive on the same port 1567 at once (one port does both,
+like the earlier viewer). A channel PC 2 already receives from its own instrument is not taken
+from the network (no data twice, nothing sent back and forth between two PCs). Data that arrive
+while Receive is off are noted in the Send tab's Control pane ("... sends data to this PC, but
+this PC does not receive"). Over GCF a lost datagram is not sent again: a PC that must catch up
+after an outage can read PC 1's SeedLink server instead (Add source, PC 1's IP:18000). The
+channels arrive in counts; physical units need the instrument's StationXML on PC 2 as well.
+
 GCF over UDP, step by step:
 
 1. Tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**.
@@ -481,16 +509,16 @@ GCF over UDP, step by step:
      right-click > **Add UDP Server**, type **this PC's IP:1567** (the window shows this PC's IP
      addresses); right-click it > **GCFPING** (its Control pane shows **GCFACKN**), then
      **GCFSEND:B**;
-   * **SeismoVerse**: **Add source**, type **this PC's IP:1567**. SeismoVerse sees that it is
-     SeismoVerse and reads all its stations from its SeedLink server (port 18000) instead: the exact
-     channel names, and data missed while the network was down is fetched again. If that
-     SeedLink server is off, it reads GCF (one station per source, with its exact names).
+   * **SeismoVerse**: Data server > **Receive** (see "Two SeismoVerse PCs" above). Or **Add
+     source**, type **this PC's IP:1567**: SeismoVerse sees that it is SeismoVerse and reads all its
+     stations from its SeedLink server (port 18000) instead, and fetches data missed while the
+     network was down. If that SeedLink server is off, it reads GCF (one station per source).
 3. The window lists the connected computers (Clients: Params, **Time-out** - seconds left for a
    computer that asks, **None** for one added by hand -, since when, last request, blocks sent),
    every datagram sent with its number (**Block Tx**) and what happened (**Control**), as on the
    earlier viewer's My Server page. The status bar shows **Data server :1567 - 1 client**.
 
-**Send to a computer (added by hand).** On the GCF tab, type another computer's IP address in
+**Send to a computer (added by hand).** On the Send tab, type another computer's IP address in
 **Send to a computer** (Port empty = 1567, or the port it listens on) and click **Add**. It is
 saved at once, listed in Clients as **(added by hand)**, and gets every data block without asking
 first - also after SeismoVerse restarts, and it is never dropped for being idle. If the GCF

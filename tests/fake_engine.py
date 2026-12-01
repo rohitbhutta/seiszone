@@ -113,6 +113,7 @@ class FakeEngine:
                                      "sitename": "SMR03", "records": 4567, "bytes": 2338304, "since": now - 7200}]},
                 "server": self.seedlink_server_status(now),
                 "gcf_server": self.gcf_server_status(now),
+                "gcf_client": self.gcf_client_status(now),
                 "started": self.started}
 
     def seedlink_server_status(self, now):
@@ -131,6 +132,22 @@ class FakeEngine:
         return {"enabled": days > 0, "days": days, "folder": r"C:\Users\me\AppData\Local\SeismoVerse\ServerBuffer",
                 "bytes": int(2.6 * 1024 ** 3) if days > 0 else None, "oldest": 1795300000.0 if days > 0 else None,
                 "paused": False, "error": ""}
+
+    def gcf_client_status(self, now):
+        from seiszone.core.gcf_server import client_list
+        s = self.config.get("gcf_client") or {}
+        on = bool(s.get("enabled"))
+        servers = [f"{ip}:{p}" for ip, p in client_list(s.get("servers"))]
+        asked = [{"address": a, "state": "receiving", "blocks": 55, "last": now - 1, "answer": now - 5,
+                  "since": now - 60} for a in servers] if on else []
+        senders = [{"address": "192.168.0.199:1567", "ip": "192.168.0.199", "asked": False, "first": now - 600,
+                    "last": now - 1, "sending": True, "blocks": 9876, "duplicates": 0, "skipped": 0,
+                    "stations": {"KA.KAND": "KANGSABATI DOWN"}, "channels": 6, "software": "SeismoVerse 2.5.0",
+                    "source": "net:192.168.0.199"}] if on else []
+        return {"enabled": on, "bind": "0.0.0.0", "port": s.get("port", 1567), "listening": on, "error": "",
+                "servers": servers, "shared": False, "blocks": 9876 if on else 0, "duplicates": 0,
+                "control": ["01-12-2026 21:16:23  Data from 192.168.0.199:1567"] if on else [],
+                "asked": asked, "senders": senders}
 
     def gcf_server_status(self, now):
         from seiszone.core.gcf_server import client_list

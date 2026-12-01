@@ -5,6 +5,9 @@
   * the Gecko listeners (Kelunji Gecko recorders connect IN, config["gecko"]["ports"]),
   * SeisZone's own SeedLink server (config["seedlink_server"]),
   * SeisZone's own GCF server over UDP (config["gcf_server"], off by default, port 1567),
+  * the GCF receiver (config["gcf_client"], off by default): data other computers - another
+    SeismoVerse's GCF server - send to this PC, or that this PC asks them for; on the GCF
+    server's socket when both use the same port (core/gcf_receiver.py),
   * the DataHub, the RecordingManager (a hub listener) and the ResponseStore.
 
 The user interface calls the public methods from its own thread. They change config.json at
@@ -43,6 +46,7 @@ from .packet_store import PacketStore
 from .recorder import RecordingManager
 from .seedlink_client import SeedLinkClient
 from .gcf import SCREAM_VERSIONS
+from .gcf_receiver import GcfReceiver
 from .gcf_server import DEFAULT_PROTOCOL, GcfServer, client_list
 from .seedlink_server import SeedLinkServer
 from .stationxml import ResponseStore
@@ -159,6 +163,10 @@ class Engine:
         self._gs_port = None
         self._gs_error = ""
         self._gs_cfg = None           # (enabled, bind, port, max_rate, protocol) it was opened with
+        self.receiver = None          # GcfReceiver while it receives
+        self._rx_port = None
+        self._rx_error = ""
+        self._rx_cfg = None           # (enabled, bind, port, servers) it was opened with
         self._last_status_log = 0.0
         self._last_retry = 0.0
         self._last_flush = 0.0
@@ -364,13 +372,14 @@ class Engine:
                 await self._open_gecko()
                 await self._open_server()
                 await self._open_gcf_server()
+                await self._open_receiver()
                 for src in self.config.sources():
                     self.hub.descriptions.update(station_descriptions(src))
                     if src.get("enabled", True):
                         self._start_link(src)
             n = sum(1 for s in self.config.sources() if s.get("enabled", True))
-            log.info("engine started: %d source(s), Gecko %s, SeedLink server %s, GCF server %s", n,
-                     self._gecko_text(), self._server_text(), self._gcf_server_text())
+            log.info("engine started: %d source(s), Gecko %s, SeedLink server %s, GCF server %s, GCF receiver %s",
+                     n, self._gecko_text(), self._server_text(), self._gcf_server_text(), self._receiver_text())
             self._last_status_log = self._last_retry = time.time()
         finally:
             self._ready.set()
@@ -390,6 +399,7 @@ class Engine:
         await self._wait_links(running)
         await self._close_gecko(list(self._gecko_servers))
         await self._close_server()
+        await self._close_receiver()
         self._close_gcf_server()
         self._save_seq()
         if self.store is not None:
@@ -514,6 +524,7 @@ class Engine:
                        "control": list(srv.control) if srv else [],
                        "buffer": self._store_status()},
             "gcf_server": self._gcf_server_status(),
+            "gcf_client": self._receiver_status(),
             "started": self.started if self.running else None,
             "clock": utc_clock.clock.status(),
         }
@@ -661,6 +672,7 @@ class Engine:
         new, old, srv = self._gcf_server_settings(), self._gs_cfg, self.gcf_server
         keep = srv.pull_clients() if srv is not None and old and new[0] and new[1:3] == old[1:3] else None
         self._close_gcf_server(farewell=keep is None)
+        await asyncio.sleep(0)          # the socket closes in the next loop turn: then the port is free
         await self._open_gcf_server()
         if keep and self.gcf_server is not None:
             self.gcf_server.adopt(keep)
@@ -679,6 +691,77 @@ class Engine:
         if not (self._gs_cfg or self._gcf_server_settings())[0]:
             return "off"
         return self._gs_error or f"on UDP {self._gs_port}"
+
+    # ------------------------------------------------------------------ GCF receiver
+    def _receiver_settings(self):
+        r = self.config.get("gcf_client") or {}
+        try:
+            port = int(r.get("port", 1567))
+        except (TypeError, ValueError):
+            port = 1567
+        return (bool(r.get("enabled", False)), r.get("bind") or "0.0.0.0", port,
+                tuple(client_list(r.get("servers"))))
+
+    def _shares_server(self, bind, port):
+        """True when the receiver uses the GCF server's socket (same address and port)."""
+        gs = self._gs_cfg
+        return self.gcf_server is not None and gs is not None and gs[1] == bind and gs[2] == port
+
+    async def _open_receiver(self, cfg=None):
+        if cfg is None:
+            cfg = self._rx_cfg = self._receiver_settings()
+        enabled, bind, port, servers = cfg
+        if not enabled:
+            self._rx_error = ""
+            return
+        if self.receiver is not None:
+            return
+        rx = GcfReceiver(self.hub)
+        if self._shares_server(bind, port):
+            rx.attach(self.gcf_server, self._gs_port)      # one port for Send and Receive
+            self._rx_port = self._gs_port
+        else:
+            try:
+                self._rx_port = await rx.open(bind, port)
+            except OSError as e:
+                await rx.close(farewell=False)
+                text = listen_error(port, e)
+                if e.errno in ADDR_IN_USE:
+                    text += " (only one program on this PC can use it - is the earlier viewer running?)"
+                if self._rx_error != text:
+                    log.error("GCF receiver: %s (%s)", text, e)
+                self._rx_error = text
+                return
+        self.receiver = rx
+        self._rx_error = ""
+        rx.set_servers(servers)
+
+    async def _close_receiver(self, farewell=True):
+        rx, self.receiver = self.receiver, None
+        self._rx_port, self._rx_error = None, ""
+        if rx is not None:
+            await rx.close(farewell=farewell)
+
+    def _receiver_status(self):
+        enabled, bind, port, servers = self._rx_cfg or self._receiver_settings()
+        rx = self.receiver
+        out = {"enabled": enabled, "bind": bind, "port": self._rx_port or port,
+               "listening": rx is not None, "error": self._rx_error,
+               "servers": [f"{ip}:{p}" for ip, p in servers],
+               "shared": False, "blocks": 0, "duplicates": 0, "control": [], "asked": [], "senders": []}
+        if rx is not None:
+            out.update(rx.status())
+            out["port"] = self._rx_port or out.get("port")
+        return out
+
+    def _receiver_text(self):
+        if not (self._rx_cfg or self._receiver_settings())[0]:
+            return "off"
+        if self._rx_error:
+            return self._rx_error
+        rx = self.receiver
+        k = sum(1 for s in (rx.status()["senders"] if rx else []) if s["sending"])
+        return f"on UDP {self._rx_port}, {k} computer{'s' if k != 1 else ''} sending"
 
     def _gecko_owner(self):
         """(owner, pid) of the busy Gecko ports: the old service first (the one SeisZone can
@@ -785,11 +868,27 @@ class Engine:
                 await self._open_server()
             elif self.server is not None:
                 self.server.organization = self.config.get("seedlink_server", "organization") or "SeismoVerse"
-            if self._gcf_server_settings() != self._gs_cfg or (self._gs_cfg[0] and self.gcf_server is None):
+            gs_changed = (self._gcf_server_settings() != self._gs_cfg
+                          or (self._gs_cfg[0] and self.gcf_server is None))
+            rx_new, rx_old = self._receiver_settings(), self._rx_cfg
+            rx_reopen = (gs_changed or rx_old is None or rx_new[:3] != rx_old[:3]
+                         or (rx_new[0] and self.receiver is None))
+            if rx_reopen:
+                # it may use the server's socket: closed first; the computers it asks are only told
+                # to stop when receiving is switched off (a new receiver asks them again at once)
+                await self._close_receiver(farewell=not rx_new[0])
+            if gs_changed:
                 await self._reopen_gcf_server()
             elif self.gcf_server is not None:   # the SeedLink port it names may have changed
                 self.gcf_server.seedlink_port = self._sl_port if self._sl_server is not None else None
                 self.gcf_server.set_fixed(self._gcf_fixed())     # clients added / removed by hand
+            if rx_reopen:
+                await self._open_receiver()
+            elif self.receiver is not None:     # only the computers to ask changed
+                self._rx_cfg = rx_new
+                self.receiver.set_servers(rx_new[3])
+            else:
+                self._rx_cfg = rx_new
             self._open_store()
 
     # ================================================================== housekeeping
@@ -820,11 +919,13 @@ class Engine:
 
     async def _retry_listeners(self):
         """Ports that were busy may be free now (e.g. another program has ended)."""
-        if not (self._gecko_errors or self._sl_error or self._gs_error):
+        if not (self._gecko_errors or self._sl_error or self._gs_error or self._rx_error):
             return
         async with self._changes:
             if self._gs_error and self._gs_cfg is not None:
                 await self._open_gcf_server(cfg=self._gs_cfg)
+            if self._rx_error and self._rx_cfg is not None:
+                await self._open_receiver(cfg=self._rx_cfg)
             if self._gecko_errors and self._gecko_cfg is not None:
                 await self._open_gecko(only=set(self._gecko_errors), cfg=self._gecko_cfg)
             if self._sl_error and self._sl_cfg is not None:
@@ -853,4 +954,5 @@ class Engine:
                 f"Gecko links {len(st['gecko']['links'])} ({self._gecko_text()}), "
                 f"SeedLink server {self._server_text()} with {st['server']['clients']} client(s), "
                 f"GCF server {self._gcf_server_text()} with {st['gcf_server']['clients']} client(s), "
+                f"GCF receiver {self._receiver_text()}, "
                 f"recordings {len(sessions)}")
