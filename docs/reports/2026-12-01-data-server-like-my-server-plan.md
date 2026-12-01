@@ -115,6 +115,12 @@ documented, so phase 2 can start with it.
    GCFSEND:B -> data in its Main window and WaveView, Control pane shows GCFACKN; push to the
    second PC. Automated tests with the published formats.
 
+Phase 1 was built the same day as version 2.4.0 (docs/history.md, 2026-12-01 night), with one
+change from the list above: version-45 blocks are NOT padded to 1024 bytes - the earlier viewer's
+own logs on this PC show instrument blocks of 824 bytes (`$0338`) with the trailer right after
+them. Version 40 (documented) does pad to 1024. Step 5 (the test with the earlier viewer) is the
+user's, on the second PC.
+
 **Phase 2 - gap recovery and server buffer for GCF (about 2 days)**
 1. Every packet sent is kept with its block number (memory ring + the existing disk buffer
    folder, same "Keep on disk" days).

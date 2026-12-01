@@ -109,7 +109,7 @@ story += [Spacer(1, 3.2 * cm), Image(ICON, 4 * cm, 4 * cm), Spacer(1, 1 * cm),
           Spacer(1, 4.5 * cm)]
 centre = ParagraphStyle("c", fontName="Calibri", fontSize=12, leading=18, textColor=DARK, alignment=TA_CENTER)
 story += [Paragraph(f"Version {VERSION}", centre),
-          Paragraph('<font color="#5B6B73">November 2026</font>', centre),
+          Paragraph('<font color="#5B6B73">December 2026</font>', centre),
           NextPageTemplate("body"), PageBreak()]
 # contents
 toc = TableOfContents()

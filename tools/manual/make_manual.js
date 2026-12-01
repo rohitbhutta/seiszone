@@ -8,7 +8,7 @@ const {
 } = require("docx");
 
 const [SHOTS, ICON, OUT] = process.argv.slice(2);
-const VERSION = "2.3.1";
+const VERSION = "2.4.0";
 const TEAL = "1F8A7E";
 const DARK = "1B2A33";
 const MUTED = "5B6B73";
@@ -360,17 +360,18 @@ BULLETS([
   "**Keep on disk** (default **2 days**): every packet is also kept on disk, so a computer that was switched off for hours - even while SeismoVerse restarted - gets everything it missed when it connects again. It uses about 1.5 GB per day with 38 instruments. Old files are removed by themselves; your recordings are never touched.",
 ]);
 H2("GCF over UDP (port 1567, off)");
-P("For the earlier viewer on another computer. Tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**. On the other computer add a UDP server with **this PC's IP address:1567**. If another program already uses port 1567 on this PC, choose another port (for example 1568) and use that on the other computer.");
+P("For the earlier viewer on another computer. Tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**. On the other computer, in Network Control > **My Client**, tick **Receive UDP data**, add a UDP server with **this PC's IP address:1567**, then right-click it > **GCFPING** (answer **GCFACKN**) and **GCFSEND:B**. **Packet format**: keep **version 45** (numbered like the instruments' datagrams); **version 40** only for an older receiver that shows no data. **Channels up to 0** sends only the status blocks. The window shows **Clients** (with a **Time-out**: seconds left for a computer that asks, **None** for one added by hand), **Block Tx** (every datagram sent, with its number) and **Control**, like the earlier viewer's My Server page. If another program already uses port 1567 on this PC, choose another port (for example 1568) and use that on the other computer.");
 IMG("08_data_server_gcf.png", "Data server, GCF tab: Send to a computer, and the Clients list with one computer added by hand.", 470);
 H2("Sending to a computer by hand");
 P("Normally the other computer asks for the data and appears in **Clients** by itself. To send all data to a computer **without it asking first**:");
 STEPS([
-  "On the **GCF over UDP** tab, type the other computer's **IP address** in **Send to a computer**, for example `192.168.1.20`.",
+  "On the **GCF over UDP** tab, type the other computer's **IP address** in **Send to a computer**, for example `192.168.1.20` (or `192.168.1.255` for every computer of that network).",
   "Leave **Port** empty for **1567**, or type the port the other computer listens on.",
   "Click **Add**. The computer is saved at once and appears in **Clients** as **(added by hand)**.",
 ]);
 BULLETS([
-  "It gets every data block from now on, as long as the GCF server is on. While the server is off, the list says **waiting: the GCF server is off**.",
+  "It gets every data block from now on, as long as the GCF server is on. If the server is off, SeismoVerse asks whether to switch it on; otherwise the list says **waiting: the GCF server is off**.",
+  "**Edit...** changes the address or port of the selected computer.",
   "It stays in the list, also after SeismoVerse restarts, and is never dropped for being idle.",
   "To stop it, select it in **Clients** and click **Remove**. Computers that asked by themselves cannot be removed this way: they stop when they stop asking.",
   "**Control** shows when a computer was added, removed or asked to stop.",
@@ -489,7 +490,7 @@ const cover = [
   new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 80 },
     children: [new TextRun({ text: `Version ${VERSION}`, size: 24, color: DARK })] }),
   new Paragraph({ alignment: AlignmentType.CENTER,
-    children: [new TextRun({ text: "November 2026", size: 22, color: MUTED })] }),
+    children: [new TextRun({ text: "December 2026", size: 22, color: MUTED })] }),
 ];
 const toc = [
   new Paragraph({ children: [new TextRun({ text: "Contents", bold: true, size: 36, color: TEAL, font: FONT })], spacing: { after: 240 } }),

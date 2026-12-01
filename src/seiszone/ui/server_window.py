@@ -12,10 +12,17 @@ Settings are saved in config["gcf_server"] and config["seedlink_server"] (its "L
 "Organization" stay in Settings > SeedLink server) and applied at once (Apply).
 
 GCF tab, "Send to a computer": the user types another computer's IP address (and port, empty =
-1567) and clicks Add: it is saved in config["gcf_server"]["clients"] at once and gets all data
-without asking first, until the user selects it in Clients and clicks Remove. SeedLink cannot
-send to a computer that did not ask, so the SeedLink tab has no Add: its programs connect by
-themselves.
+1567; a broadcast address such as 255.255.255.255 or 192.168.0.255 works too) and clicks Add:
+it is saved in config["gcf_server"]["clients"] at once and gets all data without asking first,
+until the user selects it in Clients and clicks Remove (Edit changes its address). Added while
+the server is off, the window offers to switch it on (a computer added to a server that is off
+gets nothing - the reason nothing arrived before 2.4.0). SeedLink cannot send to a computer that
+did not ask, so the SeedLink tab has no Add: its programs connect by themselves.
+
+Like the earlier viewer's My Server page: Packet format (datagram version 45 like the
+instruments, or 40), "Channels up to" (0 = status blocks only), a Time-out column (seconds left
+for a computer that pulls, "None" for one added by hand), Block Tx (the last datagrams sent,
+with their numbers) beside Control.
 """
 
 import logging
@@ -23,17 +30,20 @@ import socket
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
-                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea,
-                               QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+                               QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox,
+                               QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
+                               QTabWidget, QVBoxLayout, QWidget)
 
-from ..core.gcf_server import DEFAULT_PORT, client_list, parse_client
+from ..core.gcf_server import DEFAULT_PORT, DEFAULT_PROTOCOL, client_list, parse_client
 from . import theme
 from .settings_dialog import parse_port
 
 log = logging.getLogger("seiszone")
 
-COLUMNS = ("Client", "Params", "Connected since", "Last request", "Blocks sent")
+COLUMNS = ("Client", "Params", "Time-out", "Connected since", "Last request", "Blocks sent")
+PROTOCOLS = ((45, "Version 45 - like the instruments (recommended)"),
+             (40, "Version 40 - for older receivers"))
 SL_COLUMNS = ("Client", "Stations", "Connected since", "Packets sent")
 TAB_GCF, TAB_SEEDLINK = range(2)
 WHEN = "%d-%m-%Y %H:%M:%S"
@@ -138,6 +148,7 @@ class DataServerWindow(QDialog):
         c = theme.COLORS
         self._ips = local_addresses()
         self._lines = None
+        self._tx_lines = None
         self._sl_lines = None
 
         self.error = QLabel()
@@ -175,10 +186,27 @@ class DataServerWindow(QDialog):
         self.port = QLineEdit(str(s.get("port") or 1567))
         self.port.setFixedWidth(90)
         self.max_rate = QSpinBox()
-        self.max_rate.setRange(1, 5000)
+        self.max_rate.setRange(0, 5000)
         self.max_rate.setSuffix(" sps")
-        self.max_rate.setValue(int(float(s.get("max_rate") or 1000)))
-        self.max_rate.setToolTip("Channels with a higher sample rate are not sent (transmitted block limit)")
+        self.max_rate.setSpecialValueText("0 - status blocks only, no data")
+        try:
+            rate = int(float(s.get("max_rate", 1000)))
+        except (TypeError, ValueError):
+            rate = 1000
+        self.max_rate.setValue(max(0, rate))
+        self.max_rate.setToolTip("Channels with a higher sample rate are not sent (transmitted block limit); "
+                                 "0 sends only the status blocks")
+        self.protocol = QComboBox()
+        for value, text in PROTOCOLS:
+            self.protocol.addItem(text, value)
+        try:
+            proto = int(s.get("protocol", DEFAULT_PROTOCOL))
+        except (TypeError, ValueError):
+            proto = DEFAULT_PROTOCOL
+        self.protocol.setCurrentIndex(max(0, self.protocol.findData(proto)))
+        self.protocol.setToolTip("How each datagram is numbered for the receiver (Scream protocol trailer). "
+                                 "Version 45 is what the instruments send; choose 40 only for an older "
+                                 "receiver that does not show the data.")
         form = QFormLayout()
         form.addRow("", self.enabled)
         row = QHBoxLayout()
@@ -186,6 +214,7 @@ class DataServerWindow(QDialog):
         row.addStretch(1)
         form.addRow("UDP port", row)
         form.addRow("Channels up to", self.max_rate)
+        form.addRow("Packet format", self.protocol)
         self.state = QLabel()
         self.state.setWordWrap(True)
         self.how = QLabel()
@@ -195,9 +224,15 @@ class DataServerWindow(QDialog):
         self.clients.setSelectionMode(QAbstractItemView.SingleSelection)
         self.clients.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.control = _log_box()
+        self.block_tx = _log_box()
+        self.block_tx.setLineWrapMode(QPlainTextEdit.NoWrap)      # one datagram per line
+        self.block_tx.setToolTip("The last datagrams sent: time, number, system and stream id, start (UTC), "
+                                 "rate, samples, size and to how many computers")
         # a computer added by hand: it gets all data without asking first
         self.add_ip = QLineEdit()
         self.add_ip.setPlaceholderText("IP address, e.g. 192.168.1.20")
+        self.add_ip.setToolTip("Another computer's IP address. 192.168.1.255 sends to every computer of the "
+                               "192.168.1 network, 255.255.255.255 to every computer on this network (broadcast).")
         self.add_ip.setClearButtonEnabled(True)
         self.add_port = QLineEdit()
         self.add_port.setPlaceholderText(str(DEFAULT_PORT))
@@ -208,7 +243,11 @@ class DataServerWindow(QDialog):
         self.remove_button = QPushButton(theme.icon("remove"), "Remove")
         self.remove_button.setToolTip("Stop sending to the computer selected in Clients (only those added by hand)")
         self.remove_button.clicked.connect(self.remove_client)
-        for b in (self.add_button, self.remove_button):
+        self.edit_button = QPushButton("Edit...")
+        self.edit_button.setToolTip("Change the address or port of the computer selected in Clients "
+                                    "(only those added by hand)")
+        self.edit_button.clicked.connect(lambda _=False: self.edit_client())
+        for b in (self.add_button, self.remove_button, self.edit_button):
             b.setAutoDefault(False)         # Enter in another field never adds or removes a computer
         self.add_ip.returnPressed.connect(self.add_client)
         self.add_port.returnPressed.connect(self.add_client)
@@ -220,10 +259,12 @@ class DataServerWindow(QDialog):
         add_row.addWidget(QLabel("Port"))
         add_row.addWidget(self.add_port)
         add_row.addWidget(self.add_button)
+        add_row.addWidget(self.edit_button)
         add_row.addWidget(self.remove_button)
         self.clients_hint = QLabel(
-            "Computers you add here get all data without asking first and stay until you select them and "
-            "click Remove. Other computers appear by themselves while they read this PC.")
+            "Computers you add here get all data without asking first (Time-out: None) and stay until you "
+            "select them and click Remove. Other computers appear by themselves while they read this PC "
+            "(Time-out: seconds left; each request starts it again).")
         self.clients_hint.setWordWrap(True)
         self.clients_hint.setStyleSheet(f"color: {theme.COLORS['muted']};")
         self.add_note = QLabel()
@@ -236,10 +277,15 @@ class DataServerWindow(QDialog):
         lay.addLayout(add_row)
         lay.addWidget(self.add_note)
         lay.addWidget(QLabel("Clients"))
-        lay.addWidget(self.clients, 2)
+        lay.addWidget(self.clients, 1)
         lay.addWidget(self.clients_hint)
-        lay.addWidget(QLabel("Control"))
-        lay.addWidget(self.control, 1)
+        panes = QHBoxLayout()                     # as on the earlier viewer's My Server page
+        for title, box in (("Block Tx", self.block_tx), ("Control", self.control)):
+            col = QVBoxLayout()
+            col.addWidget(QLabel(title))
+            col.addWidget(box, 1)
+            panes.addLayout(col, 1)
+        lay.addLayout(panes, 1)
         return w
 
     def _seedlink_tab(self):
@@ -320,7 +366,8 @@ class DataServerWindow(QDialog):
         sl_old.setdefault("bind", "0.0.0.0")
         sl_old.setdefault("organization", "SeismoVerse")
         return {"gcf_server": {"enabled": self.enabled.isChecked(), "bind": old.get("bind") or "0.0.0.0",
-                               "port": port, "max_rate": self.max_rate.value()},
+                               "port": port, "max_rate": self.max_rate.value(),
+                               "protocol": int(self.protocol.currentData() or DEFAULT_PROTOCOL)},
                 "seedlink_server": sl_old}
 
     def apply(self):
@@ -381,6 +428,10 @@ class DataServerWindow(QDialog):
         self.add_port.clear()
         c = theme.COLORS
         st = (self.engine.status() or {}).get("gcf_server") or {}
+        if not st.get("listening") and not self.enabled.isChecked() and self.ask_switch_on(key):
+            self.enabled.setChecked(True)          # a computer added to a server that is off gets nothing
+            self.apply()
+            st = {"listening": True}
         if st.get("listening"):
             self.add_note.setText(f"{key} added: it gets all data from now on.")
             self.add_note.setStyleSheet(f"color: {c['ok']};")
@@ -391,14 +442,62 @@ class DataServerWindow(QDialog):
         self.add_note.show()
         return True
 
-    def remove_client(self):
-        """Remove the computer selected in Clients (only one added by hand)."""
+    def ask_switch_on(self, key):
+        """True when the user wants the GCF server switched on now (it is off, so the computer just
+        added would get nothing)."""
+        ans = QMessageBox.question(
+            self, "Data server",
+            f"The GCF server is off, so {key} gets nothing yet.\n\nSwitch it on now (\"Send all data to other "
+            "computers on the network\")?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        return ans == QMessageBox.Yes
+
+    def _selected_key(self):
         rows = self.clients.selectionModel().selectedRows() if self.clients.selectionModel() else []
         if not rows:
+            return None
+        item = self.clients.item(rows[0].row(), 0)
+        return item.text() if item is not None else ""
+
+    def edit_client(self, new_text=None):
+        """Change the address / port of the computer selected in Clients (only one added by hand;
+        saved at once). new_text: the new "ip:port" (None: ask)."""
+        key = self._selected_key()
+        if key is None:
+            self._show_error("Select a computer in Clients first, then click Edit.")
+            return False
+        fixed = self._fixed()
+        if key not in fixed:
+            self._show_error(f"{key} was not added by hand: change it on that computer instead.")
+            return False
+        if new_text is None:
+            new_text, ok = QInputDialog.getText(self, "Edit computer",
+                                                "IP address and port of the computer, e.g. 192.168.0.113:1567",
+                                                text=key)
+            if not ok:
+                return False
+        try:
+            ip, port = parse_client(new_text)
+        except ValueError as e:
+            self._show_error(str(e))
+            return False
+        new = f"{ip}:{port}"
+        if new != key and new in fixed:
+            self._show_error(f"{new} is already in the list.")
+            return False
+        self.error.hide()
+        fixed[fixed.index(key)] = new
+        self._save_fixed(fixed)
+        self.add_note.setText(f"{key} changed to {new}.")
+        self.add_note.setStyleSheet(f"color: {theme.COLORS['muted']};")
+        self.add_note.show()
+        return True
+
+    def remove_client(self):
+        """Remove the computer selected in Clients (only one added by hand)."""
+        key = self._selected_key()
+        if key is None:
             self._show_error("Select a computer in Clients first, then click Remove.")
             return False
-        item = self.clients.item(rows[0].row(), 0)
-        key = item.text() if item is not None else ""
         fixed = self._fixed()
         if key not in fixed:
             self._show_error(f"{key} was not added by hand: it stops by itself when it stops asking "
@@ -427,34 +526,43 @@ class DataServerWindow(QDialog):
         port = st.get("port") or self.port.text()
         self.how.setText(
             f"On the other computer (same network) add this PC as a UDP server: {_ip_list(self._ips, port)}."
-            "<br>Earlier viewer: Network Control &gt; right-click &gt; Add UDP Server. "
+            "<br>Earlier viewer: Network Control &gt; My Client &gt; tick Receive UDP data &gt; right-click &gt; "
+            "Add UDP Server, then right-click it &gt; GCFPING (answer GCFACKN) and GCFSEND:B. "
             "SeismoVerse: Add source (it then reads this PC's SeedLink server too, with the exact "
             "channel names and the data missed during an outage).<br>"
             "Only one program on a PC can use a port: if the earlier viewer runs on this PC with "
             "port 1567, choose another port here (for example 1568) and type that on the other computer.")
+        fixed = list(st.get("fixed") if "fixed" in st else self._fixed())
         if st.get("error"):
             self._state(self.state, f"Not sending: {st['error']}", c["danger"])
         elif st.get("listening"):
             k = int(st.get("clients") or 0)
             self._state(self.state, f"Server active on UDP port {port} - {k} client{'s' if k != 1 else ''}, "
-                                    f"{int(st.get('blocks') or 0)} blocks sent", c["ok"])
+                                    f"{int(st.get('blocks') or 0)} blocks sent "
+                                    f"(packet format version {st.get('protocol', DEFAULT_PROTOCOL)})", c["ok"])
+        elif fixed:
+            n = len(fixed)
+            self._state(self.state, f"The GCF server is off, so the {n} computer{'s' if n != 1 else ''} below "
+                                    f"get{'s' if n == 1 else ''} nothing. Tick \"Send all data to other computers "
+                                    "on the network\" above and click Apply.", c["warn"])
         else:
             self._state(self.state, "The GCF server is off.", c["muted"])
         rows, seen = [], set()
         for p in st.get("peers") or []:
             addr = p.get("address", "")
             seen.add(addr)
+            left = p.get("timeout")
+            since = time.strftime(WHEN, time.localtime(p.get("since") or 0))
             if p.get("fixed"):
-                rows.append((addr, f"{p.get('params', '')} (added by hand)",
-                             time.strftime(WHEN, time.localtime(p.get("since") or 0)),
+                rows.append((addr, f"{p.get('params', '')} (added by hand)", "None", since,
                              "sent without asking", str(p.get("blocks", 0))))
             else:
-                rows.append((addr, p.get("params", ""), time.strftime(WHEN, time.localtime(p.get("since") or 0)),
-                             f"{float(p.get('idle') or 0):.0f} s ago", str(p.get("blocks", 0))))
+                rows.append((addr, p.get("params", ""), f"{float(left or 0):.0f} s" if left is not None else "-",
+                             since, f"{float(p.get('idle') or 0):.0f} s ago", str(p.get("blocks", 0))))
         waiting = "waiting: the GCF server is off" if not st.get("listening") else "waiting"
-        for addr in st.get("fixed") if "fixed" in st else self._fixed():
+        for addr in fixed:
             if addr not in seen:
-                rows.append((addr, "(added by hand)", "-", waiting, "0"))
+                rows.append((addr, "(added by hand)", "None", "-", waiting, "0"))
         sel = self.clients.selectionModel().selectedRows() if self.clients.selectionModel() else []
         picked = self.clients.item(sel[0].row(), 0).text() if sel and self.clients.item(sel[0].row(), 0) else None
         _fill(self.clients, rows)
@@ -464,6 +572,7 @@ class DataServerWindow(QDialog):
                     self.clients.selectRow(r)
                     break
         self._lines = _show_lines(self.control, st.get("control") or [], self._lines)
+        self._tx_lines = _show_lines(self.block_tx, st.get("tx") or [], self._tx_lines)
 
     def _refresh_seedlink(self, st):
         c = theme.COLORS

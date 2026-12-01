@@ -798,16 +798,30 @@ def test_data_server_window(qapp, window, tmp_path):
         dlg.port.setText("1567")
         dlg.enabled.setChecked(True)
         dlg.max_rate.setValue(500)
+        assert dlg.protocol.currentData() == 45 and "like the instruments" in dlg.protocol.currentText()
         assert dlg.apply()
         assert window.config.get("gcf_server") == {"enabled": True, "bind": "0.0.0.0", "port": 1567, "max_rate": 500,
-                                                   "clients": []}
+                                                   "protocol": 45, "clients": []}
         assert ("apply_settings",) in window.engine.calls
         dlg.refresh()
         assert "Server active on UDP port 1567 - 1 client" in dlg.state.text()
+        assert "packet format version 45" in dlg.state.text()
         assert dlg.clients.rowCount() == 1 and dlg.clients.item(0, 0).text() == "192.168.1.100:1567"
-        assert dlg.clients.item(0, 1).text() == "B"
+        assert [dlg.clients.horizontalHeaderItem(k).text() for k in range(dlg.clients.columnCount())] == [
+            "Client", "Params", "Time-out", "Connected since", "Last request", "Blocks sent"]
+        assert dlg.clients.item(0, 1).text() == "B" and dlg.clients.item(0, 2).text() == "177 s"   # count-down
         assert "Added client 192.168.1.100:1567" in dlg.control.toPlainText()
-        assert ":1567" in dlg.how.text() and "Add UDP Server" in dlg.how.text()
+        assert "#4320" in dlg.block_tx.toPlainText() and "KAND HN0JZ0" in dlg.block_tx.toPlainText()   # Block Tx
+        assert ":1567" in dlg.how.text() and "Add UDP Server" in dlg.how.text() and "GCFSEND:B" in dlg.how.text()
+        # version 40 for an older receiver; "Channels up to" 0 = status blocks only (2.4.0)
+        dlg.protocol.setCurrentIndex(dlg.protocol.findData(40))
+        dlg.max_rate.setValue(0)
+        assert dlg.max_rate.text() == "0 - status blocks only, no data"
+        assert dlg.apply()
+        assert window.config.get("gcf_server")["protocol"] == 40 and window.config.get("gcf_server")["max_rate"] == 0
+        dlg.protocol.setCurrentIndex(dlg.protocol.findData(45))
+        dlg.max_rate.setValue(500)
+        assert dlg.apply() and window.config.get("gcf_server")["protocol"] == 45
         window._update_status(window.engine.status(), [])
         assert "Data server :1567 - 1 client" in window.st["gcf_server"].text()
         # the SeedLink tab: on by default (port 18000), its clients and what they asked for
@@ -873,19 +887,35 @@ def test_data_server_send_to_a_computer_added_by_hand(qapp, window):
             dlg.add_port.setText(port)
             assert not dlg.add_client() and says in dlg.error.text()
         assert not window.config.get("gcf_server").get("clients")
-        # the GCF server is off: saved and listed, it waits for the server
+        # the GCF server is off: it offers to switch it on (2.4.0: before, a computer added to a server
+        # that was off got nothing and only a note said so); "No": saved and listed, it waits
+        asked = []
+        dlg.ask_switch_on = lambda key: asked.append(key) or False
         calls = len(window.engine.calls)
         dlg.add_ip.setText("192.168.1.20")
         dlg.add_port.setText("")
         assert dlg.add_client()
+        assert asked == ["192.168.1.20:1567"] and not dlg.enabled.isChecked()
         assert window.config.get("gcf_server")["clients"] == ["192.168.1.20:1567"]
         assert ("apply_settings",) in window.engine.calls[calls:]
         assert dlg.add_ip.text() == "" and "once the GCF server is on" in dlg.add_note.text()
         dlg.refresh()
-        rows = [[dlg.clients.item(r, k).text() for k in range(5)] for r in range(dlg.clients.rowCount())]
-        assert rows == [["192.168.1.20:1567", "(added by hand)", "-", "waiting: the GCF server is off", "0"]]
+        rows = [[dlg.clients.item(r, k).text() for k in range(6)] for r in range(dlg.clients.rowCount())]
+        assert rows == [["192.168.1.20:1567", "(added by hand)", "None", "-", "waiting: the GCF server is off", "0"]]
+        assert "The GCF server is off, so the 1 computer below gets nothing" in dlg.state.text()
         dlg.add_ip.setText("192.168.1.20:1567")
         assert not dlg.add_client() and "already in the list" in dlg.error.text()
+        # Edit: the address of a computer added by hand (saved at once); a wrong one says why
+        dlg.refresh()
+        dlg.clients.selectRow(0)
+        assert not dlg.edit_client("my-pc") and "is not an IP address" in dlg.error.text()
+        assert dlg.edit_client("192.168.1.21:1568") and "changed to 192.168.1.21:1568" in dlg.add_note.text()
+        assert window.config.get("gcf_server")["clients"] == ["192.168.1.21:1568"]
+        dlg.refresh()
+        dlg.clients.selectRow(0)
+        assert dlg.edit_client("192.168.1.20") and window.config.get("gcf_server")["clients"] == ["192.168.1.20:1567"]
+        dlg.clients.clearSelection()
+        assert not dlg.edit_client("10.0.0.1") and "Select a computer" in dlg.error.text()
         # the server on: it gets data without asking, beside a computer that asked by itself
         dlg.enabled.setChecked(True)
         assert dlg.apply()
@@ -894,11 +924,16 @@ def test_data_server_send_to_a_computer_added_by_hand(qapp, window):
         dlg.add_port.setText("1600")
         assert dlg.add_client() and "gets all data from now on" in dlg.add_note.text()
         dlg.refresh()
-        rows = {dlg.clients.item(r, 0).text(): (dlg.clients.item(r, 1).text(), dlg.clients.item(r, 3).text())
+        rows = {dlg.clients.item(r, 0).text(): (dlg.clients.item(r, 1).text(), dlg.clients.item(r, 2).text(),
+                                                dlg.clients.item(r, 4).text())
                 for r in range(dlg.clients.rowCount())}
-        assert rows == {"192.168.1.100:1567": ("B", "3 s ago"),
-                        "192.168.1.20:1567": ("B (added by hand)", "sent without asking"),
-                        "10.8.0.50:1600": ("B (added by hand)", "sent without asking")}
+        assert rows == {"192.168.1.100:1567": ("B", "177 s", "3 s ago"),
+                        "192.168.1.20:1567": ("B (added by hand)", "None", "sent without asking"),
+                        "10.8.0.50:1600": ("B (added by hand)", "None", "sent without asking")}
+        assert not dlg.edit_button.autoDefault()
+        dlg.clients.selectRow([dlg.clients.item(r, 0).text() for r in range(dlg.clients.rowCount())].index(
+            "192.168.1.100:1567"))
+        assert not dlg.edit_client("10.0.0.9") and "was not added by hand" in dlg.error.text()
         # Remove: nothing selected / one that asked by itself / one added by hand
         dlg.clients.clearSelection()
         assert not dlg.remove_client() and "Select a computer" in dlg.error.text()
@@ -919,6 +954,15 @@ def test_data_server_send_to_a_computer_added_by_hand(qapp, window):
         pump(qapp, 0.3)
         os.makedirs(SCREENS, exist_ok=True)
         assert dlg.grab().save(os.path.join(SCREENS, "data_server_send_to.png"))
+        # added while the server is off, "Yes": switched on, saved and applied at once
+        dlg.enabled.setChecked(False)
+        assert dlg.apply() and not window.config.get("gcf_server")["enabled"]
+        dlg.ask_switch_on = lambda key: True
+        dlg.add_ip.setText("192.168.0.255")                    # a whole subnet (broadcast)
+        assert dlg.add_client() and dlg.enabled.isChecked()
+        assert window.config.get("gcf_server")["enabled"] is True
+        assert window.config.get("gcf_server")["clients"] == ["192.168.1.20:1567", "192.168.0.255:1567"]
+        assert "gets all data from now on" in dlg.add_note.text()
     finally:
         dlg.close()
 

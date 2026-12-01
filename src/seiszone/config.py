@@ -68,6 +68,7 @@ DEFAULTS = {
     "seedlink_server": {"enabled": True, "bind": "0.0.0.0", "port": 18000, "organization": "SeismoVerse",
                         "buffer_days": 2, "buffer_folder": ""},
     "gcf_server": {"enabled": False, "bind": "0.0.0.0", "port": 1567, "max_rate": 1000,
+                   "protocol": 45,      # datagram version: 45 like the instruments, or 40 (older receivers)
                    "clients": []},      # ["ip:port"]: computers it sends to without being asked (added by hand)
     "recording": {"folder": "", "file_minutes": 60, "layout": "channel"},
     "buffer_minutes": 60,

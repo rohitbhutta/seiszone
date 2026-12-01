@@ -473,22 +473,31 @@ earlier viewer's "My Server" page. It has two tabs, one per server:
 GCF over UDP, step by step:
 
 1. Tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**.
-   The port is **1567**; "Channels up to" leaves out channels with a higher sample rate.
+   The port is **1567**; "Channels up to" leaves out channels with a higher sample rate (**0**
+   sends only the status blocks). **Packet format**: **version 45** numbers every datagram the
+   way the instruments do (keep it); **version 40** only for an older receiver that shows no data.
 2. On the other computer (same network):
-   * **earlier viewer**: Windows > Network Control > right-click > **Add UDP Server**, type
-     **this PC's IP:1567** (the window shows this PC's IP addresses);
+   * **earlier viewer**: Windows > Network Control > **My Client**: tick **Receive UDP data**,
+     right-click > **Add UDP Server**, type **this PC's IP:1567** (the window shows this PC's IP
+     addresses); right-click it > **GCFPING** (its Control pane shows **GCFACKN**), then
+     **GCFSEND:B**;
    * **SeismoVerse**: **Add source**, type **this PC's IP:1567**. SeismoVerse sees that it is
      SeismoVerse and reads all its stations from its SeedLink server (port 18000) instead: the exact
      channel names, and data missed while the network was down is fetched again. If that
      SeedLink server is off, it reads GCF (one station per source, with its exact names).
-3. The window lists the connected computers (Clients, Params, since when, last request, blocks
-   sent) and what happened (Control). The status bar shows **Data server :1567 - 1 client**.
+3. The window lists the connected computers (Clients: Params, **Time-out** - seconds left for a
+   computer that asks, **None** for one added by hand -, since when, last request, blocks sent),
+   every datagram sent with its number (**Block Tx**) and what happened (**Control**), as on the
+   earlier viewer's My Server page. The status bar shows **Data server :1567 - 1 client**.
 
 **Send to a computer (added by hand).** On the GCF tab, type another computer's IP address in
 **Send to a computer** (Port empty = 1567, or the port it listens on) and click **Add**. It is
 saved at once, listed in Clients as **(added by hand)**, and gets every data block without asking
-first - also after SeismoVerse restarts, and it is never dropped for being idle (while the GCF
-server is off it says "waiting: the GCF server is off"). To stop it, select it in Clients and
+first - also after SeismoVerse restarts, and it is never dropped for being idle. If the GCF
+server is off, the window asks whether to switch it on (otherwise the computer gets nothing and
+the list says "waiting: the GCF server is off"). A broadcast address sends to many computers
+at once: **192.168.1.255** to every computer of the 192.168.1 network, **255.255.255.255** to
+every computer on this network. **Edit...** changes the address of the selected computer. To stop it, select it in Clients and
 click **Remove**; computers that asked by themselves cannot be removed this way (they stop when
 they stop asking). The other program must accept data it did not ask for; if it ignores it, add
 this PC as a server in that program instead. The SeedLink tab has no Add: SeedLink cannot send to

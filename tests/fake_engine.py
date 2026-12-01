@@ -136,10 +136,14 @@ class FakeEngine:
         from seiszone.core.gcf_server import client_list
         on = bool((self.config.get("gcf_server") or {}).get("enabled"))
         fixed = [f"{ip}:{p}" for ip, p in client_list((self.config.get("gcf_server") or {}).get("clients"))]
+        s = self.config.get("gcf_server") or {}
         peers = [{"address": "192.168.1.100:1567", "params": "B", "since": now - 120, "idle": 3.0,
-                  "blocks": 4321, "fixed": False}] if on else []
-        peers += [{"address": a, "params": "B", "since": now - 30, "idle": 30.0, "blocks": 77, "fixed": True}
-                  for a in fixed] if on else []
-        return {"enabled": on, "port": 1567, "max_rate": 1000, "listening": on, "error": "",
-                "clients": len(peers), "blocks": 4321 if on else 0, "peers": peers, "fixed": fixed,
-                "control": ["22-11-2026 21:16:23  Added client 192.168.1.100:1567"] if on else []}
+                  "blocks": 4321, "fixed": False, "timeout": 177.0}] if on else []
+        peers += [{"address": a, "params": "B", "since": now - 30, "idle": 30.0, "blocks": 77, "fixed": True,
+                   "timeout": None} for a in fixed] if on else []
+        return {"enabled": on, "port": 1567, "max_rate": s.get("max_rate", 1000), "protocol": s.get("protocol", 45),
+                "listening": on, "error": "", "clients": len(peers), "blocks": 4321 if on else 0, "peers": peers,
+                "fixed": fixed,
+                "control": ["22-11-2026 21:16:23  Added client 192.168.1.100:1567"] if on else [],
+                "tx": ["21:16:24  #4320     KAND HN0JZ0  22-11-2026 15:46:22  100 sps  200 samples  489 bytes  "
+                       "-> 1 client"] if on else []}

@@ -4,6 +4,35 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-01 night - 2.4.0: Data server phase 1, like the earlier viewer's My Server (NOT pushed)
+
+* The user's OK: "Yes, start phase 1". Still: don't push.
+* core/gcf.py: scream_packet / scream_trailer, ACKN / NOSV. Version 45 (default): the block as it
+  is + 0x2D, 3-byte number, name length, name, 0x00, zeros to 65 bytes (not padded: the earlier
+  viewer's own logs show instrument blocks of 824 bytes, `$0338`); version 40 (DM24 manual
+  8.2.2.2): block in 1024 bytes + 40, byte order 1, 2-byte number, name length, 48-byte name.
+* core/gcf_server.py: one datagram counter for all streams (State "gcf_server_number", goes on
+  after a restart); name "<system>-<stream>/<NET.STA>/SeismoVerse"; GCFACKN\0 to PING, SEND
+  (also refreshes) and STOP; GCFSEND:L refused with GCFNOSV\0; GCFNOSV\0 to every client when
+  the server stops (close(farewell)); socket opened with allow_broadcast (255.255.255.255 and
+  x.x.x.255 work; before: WinError 10013); max_rate 0 = status blocks only (stations tracked even
+  when their channels are not sent); Block Tx lines (tx, last 200); peers() "timeout";
+  pull_clients() / adopt(): the engine keeps pulling computers when only the limit or version
+  changes (_reopen_gcf_server). config gcf_server.protocol (45 / 40).
+* Data server window: Packet format, Channels up to 0 = "status blocks only", Time-out column
+  (seconds left / None), Edit..., Block Tx beside Control, a warning when computers are listed but
+  the server is off, and Add while off asks to switch it on (the cause of "nothing arrives").
+* Tests: test_gcf_server.py +5 (datagrams like the instruments, replies, numbers after a restart +
+  status only, broadcast socket, engine keeps pulling computers); test_ui_shell.py data server
+  tests extended. User guide, manual (29 pages, December 2026), version 2.4.0.
+* Full run: 399 passed, 1 skipped (a first run found the GCFACKN sent a moment before the client
+  was listed - now listed first - and an old engine test expecting the reply without the zero
+  byte). Built 21:51: build/dist/SeismoVerseSetup.exe 68.9 MB, SHA-256
+  3aba733401c8275953a38f6f1c400df12800be9d4ba5758d7ee395c71e3b76d3. Committed on local branch
+  release/data-server-2.4.0 (from release/same-look-2.3.1, so it holds 2.3.1 too); not pushed.
+* Not tested yet with the earlier viewer as receiver (needs the second PC or the earlier viewer
+  started here). Phases 2-4 not started.
+
 ## 2026-12-01 - Data server vs the earlier viewer's "My Server": check and plan (nothing changed)
 
 * Asked: some Data server features do not work; find where, explain how it works, compare every

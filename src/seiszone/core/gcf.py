@@ -8,11 +8,14 @@ checked against blocks pulled from a real Fortimus (sample values identical to O
     header = system id | stream id | date code | reserved, sample rate, compression, records
     body   = FIC (first sample), first differences (8/16/32 bit), RIC (last sample, check value)
 
-Network transport ("Scream protocol", UDP, default port 1567):
+Network transport ("Scream protocol", UDP, default port 1567; text commands end in a zero byte):
     client -> server  GCFPING            server -> client  GCFACKN
-    client -> server  GCFSEND:B          server streams one block per datagram (big-endian)
+    client -> server  GCFSEND:B          server -> client  GCFACKN, then one block per datagram
     client -> server  GCFSTOP            server -> client  GCFACKN
-(SeisZone speaks the server side too: core/gcf_server.py, with encode_block / encode_status.)
+                                         server -> client  GCFNOSV (the server shuts down)
+Each data datagram is the block followed by a trailer that numbers it (scream_packet): version
+45 as the instruments send it, version 40 as the maker's DM24 MkIII manual (8.2.2) describes it.
+(SeismoVerse speaks the server side too: core/gcf_server.py, with encode_block / encode_status.)
 TCP / serial links may wrap each block in the Block Transfer Protocol (BTP):
     'G', block number, body size (2 bytes), body, checksum (2 bytes, sum of all bytes mod 65536)
 """
@@ -263,6 +266,56 @@ def encode_status(system_id, stream_id, start, text):
     date, _frac = _date(start)
     head = struct.pack(">III", encode_id(system_id, system=True), encode_id(stream_id), date)
     return head + bytes([0, 0, 4, len(body) // 4]) + body
+
+
+# --------------------------------------------------------------------------
+# Scream transport protocol: the numbered UDP datagram around a block
+# --------------------------------------------------------------------------
+SCREAM_VERSIONS = (45, 40)
+V45_TRAILER = 65            # bytes after the block in a version-45 datagram
+V40_BLOCK = 1024            # a version-40 datagram holds the block in 1024 bytes ...
+V40_NAME = 48               # ... and the source name in 48 bytes (53-byte trailer)
+NUMBER_SPAN = {45: 1 << 24, 40: 1 << 16}     # block numbers wrap here
+ACKN = b"GCFACKN\0"
+NOSV = b"GCFNOSV\0"
+
+
+def scream_packet(block, number, name, version=45):
+    """One Scream datagram: the GCF block and the trailer that numbers it, so the receiver sees
+    a lost or repeated datagram.
+
+    version 45 (what the user's Fortimus units send, from their real datagrams): the block as it
+        is (not padded), then 0x2D, the block number in 3 bytes (big-endian), the length of the
+        source name, the name, 0x00, zeros up to 65 bytes.
+    version 40 (the maker's DM24 MkIII manual 8.2.2.2): the block in 1024 bytes (zero-padded),
+        then 40, byte order 1 (big-endian), the number in 2 bytes, the name length, the name in
+        48 bytes (zero-padded).
+
+    The name reads like the instruments' "A46D-ACC/Ainstrument/FMUS-A46D": source / place / host."""
+    raw = str(name).encode("ascii", "replace")
+    if version == 40:
+        raw = raw[:V40_NAME - 1]
+        return (bytes(block).ljust(V40_BLOCK, b"\0") + bytes([40, 1])
+                + (number % NUMBER_SPAN[40]).to_bytes(2, "big") + bytes([len(raw)]) + raw.ljust(V40_NAME, b"\0"))
+    raw = raw[:V45_TRAILER - 6]
+    trailer = bytes([45]) + (number % NUMBER_SPAN[45]).to_bytes(3, "big") + bytes([len(raw)]) + raw + b"\0"
+    return bytes(block) + trailer.ljust(V45_TRAILER, b"\0")
+
+
+def scream_trailer(d, block_size):
+    """(version, block number, source name) of a Scream datagram whose GCF block is block_size
+    bytes long; None when it has no trailer (a bare block)."""
+    d = bytes(d)
+    if len(d) >= V40_BLOCK + 5 + V40_NAME and d[V40_BLOCK] == 40:
+        order = "little" if d[V40_BLOCK + 1] == 2 else "big"
+        n = min(d[V40_BLOCK + 4], V40_NAME)
+        return (40, int.from_bytes(d[V40_BLOCK + 2:V40_BLOCK + 4], order),
+                d[V40_BLOCK + 5:V40_BLOCK + 5 + n].decode("latin-1"))
+    if len(d) >= block_size + 6 and d[block_size] == 45:
+        n = d[block_size + 4]
+        return 45, int.from_bytes(d[block_size + 1:block_size + 4], "big"), \
+            d[block_size + 5:block_size + 5 + n].decode("latin-1")
+    return None
 
 
 # --------------------------------------------------------------------------

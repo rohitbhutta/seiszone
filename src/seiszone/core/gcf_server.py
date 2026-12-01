@@ -3,22 +3,31 @@ receives, over UDP, the way it pulls from a Guralp digitiser or from the earlier
 server (config["gcf_server"], default port 1567, off until the user switches it on - the earlier
 viewer on the same PC uses that port too, and only one program can own it).
 
-Protocol (the server side of core/gcf_link.py; core/gcf.py describes the blocks):
+Protocol (the server side of core/gcf_link.py; core/gcf.py describes the blocks and datagrams;
+text replies end in a zero byte, as the earlier viewer's own server sends them):
 
     client -> server  GCFPING        server -> client  GCFACKN
-    client -> server  GCFSEND:B      the client is added (or refreshed); from now on it gets every
-                                     data block, one block per datagram, plus a status block per
-                                     station at once and every STATUS_EVERY s
+    client -> server  GCFSEND:B      server -> client  GCFACKN; the client is added (or refreshed);
+                                     from now on it gets every data block, one per datagram, plus a
+                                     status block per station at once and every STATUS_EVERY s
+    client -> server  GCFSEND:L      server -> client  GCFNOSV (little-endian is not sent)
     client -> server  GCFSTOP        server -> client  GCFACKN; the client is removed
+    server -> every client  GCFNOSV  when the server stops
+
+Every datagram is numbered (gcf.scream_packet, one counter for all streams, kept in the State so
+it goes on after a restart): version 45 like the instruments (default) or version 40
+(config["gcf_server"]["protocol"]), so the earlier viewer sees lost datagrams. The last TX_LINES
+datagrams are listed for the Data server window (Block Tx). A broadcast address (255.255.255.255,
+192.168.0.255) can be a client added by hand.
 
 A client that sends nothing for CLIENT_TIMEOUT s is removed (pull clients refresh their
-GCFSEND:B every 20 s).
+GCFSEND:B every 20 s; the earlier viewer every 2 minutes).
 
 Clients added by hand (set_fixed, from config["gcf_server"]["clients"], the Add button of the Data
 server window): the server sends them every block without being asked first, they are never
 removed for being idle, and only the user removes them. A GCFSEND:B from such a computer only
 refreshes it; its GCFSTOP is answered and noted, but it keeps its data until the user removes it. Channels above config["gcf_server"]["max_rate"] sps are not sent (the
-"sps transmitted block limit" of the earlier viewer's server).
+"sps transmitted block limit" of the earlier viewer's server; 0 = status blocks only).
 
 The data comes from the DataHub as miniSEED records and is cut again into GCF blocks per channel:
 a block starts on a whole second (on a multiple of 1/den s for the rates above 250 sps), holds at
@@ -44,6 +53,7 @@ Threading: everything runs in the engine's asyncio loop (hub listeners too).
 """
 
 import asyncio
+import collections
 import ipaddress
 import logging
 import math
@@ -64,7 +74,11 @@ BLOCK_SECONDS = 2            # longest block (at most 250 samples)
 MAX_PIECES = 4               # pieces of one channel open at once (live + backfill)
 PIECE_IDLE = 30.0            # s: a piece not continued for this long is sent as it is
 CONTROL_LINES = 200          # control log lines kept for the user interface
+TX_LINES = 200               # datagrams listed in Block Tx
 DEFAULT_PORT = 1567          # the usual GCF UDP port (also of a client added by hand)
+DEFAULT_PROTOCOL = 45        # datagram version (gcf.scream_packet): 45 like the instruments, or 40
+HOST_NAME = "SeismoVerse"    # last part of the source name in every datagram
+NUMBER_KEY = "gcf_server_number"   # State: the next datagram number
 
 
 def parse_client(text, port_text="", default_port=DEFAULT_PORT):
@@ -114,6 +128,10 @@ def _clean(text):
     return B36.sub("", str(text).upper())
 
 
+def _utc(t):
+    return time.strftime("%d-%m-%Y %H:%M:%S", time.gmtime(t))
+
+
 def _block_samples(rate, den):
     """Samples per full block: whole steps of the block-start grid, at most 250 samples and
     BLOCK_SECONDS."""
@@ -132,31 +150,48 @@ class _Piece:
         self.used = now
 
 
+def source_name(sid, ids):
+    """Source name in a datagram's trailer, like the instruments' "A46D-ACC/Ainstrument/FMUS-A46D":
+    <system id>-<stream without component and tap>/<NET.STA>/SeismoVerse."""
+    system, stream = ids
+    prefix = stream[:-2] if len(stream) > 2 else stream
+    return f"{system}-{prefix}/{'.'.join(sid.split('.')[:2])}/{HOST_NAME}"
+
+
 class _Channel:
-    __slots__ = ("sid", "rate", "code", "den", "n", "grid", "pieces", "ids")
+    __slots__ = ("sid", "rate", "code", "den", "n", "grid", "pieces", "ids", "name")
 
     def __init__(self, sid, rate, ids):
         self.sid, self.rate, self.ids = sid, rate, ids
         self.code, self.den = gcf.rate_code(rate)
         self.n, self.grid = _block_samples(rate, self.den)
         self.pieces = []
+        self.name = source_name(sid, ids)
 
 
 class GcfServer(asyncio.DatagramProtocol):
     """The UDP endpoint and the GCF encoder. open() / close() run in the engine loop."""
 
-    def __init__(self, hub, state=None, max_rate=1000.0, seedlink_port=None, gcf_names=None):
+    def __init__(self, hub, state=None, max_rate=1000.0, seedlink_port=None, gcf_names=None,
+                 protocol=DEFAULT_PROTOCOL):
         self.hub = hub
         self.state = state
-        self.max_rate = float(max_rate or 0) or 1e9
+        self.max_rate = 1e9 if max_rate is None else max(0.0, float(max_rate))   # 0: status blocks only
         self.seedlink_port = seedlink_port          # told to SeismoVerse clients in the status blocks
         self.gcf_names = dict(gcf_names or {})      # sid -> (system id, stream id) of GCF sources
+        self.protocol = protocol if protocol in gcf.SCREAM_VERSIONS else DEFAULT_PROTOCOL
         self.transport = None
         self.clients = {}            # (ip, port) -> {"params", "since", "last", "blocks", "fixed"}
         self.control = []            # [text] like the earlier viewer's Control box
+        self.tx = collections.deque(maxlen=TX_LINES)   # [text] like the earlier viewer's Block Tx box
         self.blocks_sent = 0
+        try:
+            self.number = int((state.get(NUMBER_KEY) if state is not None else None) or 0)
+        except (TypeError, ValueError):
+            self.number = 0          # the next datagram number (goes on after a restart)
         self._channels = {}          # sid -> _Channel (None: not sent, with the reason in _skipped)
         self._skipped = {}           # sid -> why it is not sent
+        self._stations = {}          # NET.STA -> one of its channel ids (status blocks, also of skipped ones)
         self._status_sent = {}       # NET.STA -> wall time of its last status block
         self._ids = dict((state.get(STATE_KEY) if state is not None else None) or {})
         self._ids_dirty = False
@@ -165,16 +200,22 @@ class GcfServer(asyncio.DatagramProtocol):
     # ------------------------------------------------------------------ life cycle
     async def open(self, bind, port):
         loop = asyncio.get_running_loop()
-        self.transport, _p = await loop.create_datagram_endpoint(lambda: self, local_addr=(bind, port))
+        # broadcast allowed: a computer added by hand may be 255.255.255.255 or 192.168.0.255
+        self.transport, _p = await loop.create_datagram_endpoint(lambda: self, local_addr=(bind, port),
+                                                                 allow_broadcast=True)
         self.hub.add_listener(self.on_record)
         self._house = asyncio.ensure_future(self._housekeeping())
         return self.transport.get_extra_info("sockname")[1]
 
-    def close(self):
+    def close(self, farewell=True):
+        """Stop. farewell: tell every client "the server shuts down" (GCFNOSV), as the earlier
+        viewer's server does; not when the engine opens a new server on the same port at once."""
         self.hub.remove_listener(self.on_record)
         if self._house is not None:
             self._house.cancel()
             self._house = None
+        for addr in list(self.clients) if farewell else []:
+            self._send(gcf.NOSV, addr)
         self._save_ids()
         if self.transport is not None:
             self.transport.close()
@@ -184,28 +225,35 @@ class GcfServer(asyncio.DatagramProtocol):
 
     # ------------------------------------------------------------------ protocol
     def datagram_received(self, data, addr):
-        cmd = bytes(data[:64]).strip().upper()
+        cmd = bytes(data[:64]).strip(b" \t\r\n\0").upper()
         now = time.time()
         if cmd.startswith(b"GCFPING"):
-            self._send(b"GCFACKN", addr)
+            self._send(gcf.ACKN, addr)
             if addr in self.clients:
                 self.clients[addr]["last"] = now
         elif cmd.startswith(b"GCFSEND"):
-            params = cmd.partition(b":")[2].decode("latin-1", "replace") or "B"
+            params = cmd.partition(b":")[2].strip(b" \0").decode("latin-1", "replace") or "B"
+            if params.startswith("L"):
+                self._send(gcf.NOSV, addr)
+                self._note(f"Refused client {addr[0]}:{addr[1]}: it asked for little-endian data "
+                           "(GCFSEND:L); only GCFSEND:B is served")
+                return
             c = self.clients.get(addr)
             if c is not None:
                 c["last"], c["params"] = now, params
+                self._send(gcf.ACKN, addr)
                 return
             if len(self.clients) >= MAX_CLIENTS:
-                self._send(b"GCFNOSV", addr)
+                self._send(gcf.NOSV, addr)
                 self._note(f"Refused client {addr[0]}:{addr[1]} ({MAX_CLIENTS} clients already)")
                 return
             self.clients[addr] = {"params": params, "since": now, "last": now, "blocks": 0}
             self._note(f"Added client {addr[0]}:{addr[1]}")
             log.info("GCF server: client %s:%d added (%d now)", addr[0], addr[1], len(self.clients))
             self._status_sent.clear()          # the new client gets every station's status at once
+            self._send(gcf.ACKN, addr)         # acknowledged once it is listed
         elif cmd.startswith(b"GCFSTOP"):
-            self._send(b"GCFACKN", addr)
+            self._send(gcf.ACKN, addr)
             c = self.clients.get(addr)
             if c is not None and c.get("fixed"):
                 c["last"] = now
@@ -233,10 +281,25 @@ class GcfServer(asyncio.DatagramProtocol):
         self.control.append(f"{time.strftime('%d-%m-%Y %H:%M:%S')}  {text}")
         del self.control[:-CONTROL_LINES]
 
+    def pull_clients(self):
+        """{addr: entry} of the clients that asked by themselves (not those added by hand)."""
+        return {a: dict(c) for a, c in self.clients.items() if not c.get("fixed")}
+
+    def adopt(self, clients):
+        """Take over the pull clients of the server this one replaces (same port)."""
+        for addr, c in (clients or {}).items():
+            if addr not in self.clients and len(self.clients) < MAX_CLIENTS:
+                self.clients[addr] = dict(c, blocks=0)
+        if clients:
+            self._status_sent.clear()
+
     def peers(self):
         now = time.time()
+        # timeout: seconds left before a pull client is dropped; None for one added by hand (the
+        # earlier viewer's Time-out column: a count-down for pull clients, "None" for push clients)
         return [{"address": f"{a[0]}:{a[1]}", "params": c["params"], "since": c["since"],
-                 "idle": now - c["last"], "blocks": c["blocks"], "fixed": bool(c.get("fixed"))}
+                 "idle": now - c["last"], "blocks": c["blocks"], "fixed": bool(c.get("fixed")),
+                 "timeout": None if c.get("fixed") else max(0.0, CLIENT_TIMEOUT - (now - c["last"]))}
                 for a, c in list(self.clients.items())]
 
     def set_fixed(self, addrs):
@@ -277,6 +340,7 @@ class GcfServer(asyncio.DatagramProtocol):
         """Hub listener: cut the record into GCF blocks and send them to every client."""
         if not self.clients or self.transport is None:
             return
+        self._stations.setdefault(".".join(rec.sid.split(".")[:2]), rec.sid)   # its status blocks
         ch = self._channel(rec)
         if ch is None:
             return
@@ -316,18 +380,26 @@ class GcfServer(asyncio.DatagramProtocol):
     def _emit(self, ch, piece, everything=False):
         while len(piece.buf) >= ch.n or (everything and len(piece.buf)):
             n = min(ch.n, len(piece.buf))
-            self._broadcast(gcf.encode_block(ch.ids[0], ch.ids[1], piece.t, ch.rate, piece.buf[:n]))
+            self._broadcast(gcf.encode_block(ch.ids[0], ch.ids[1], piece.t, ch.rate, piece.buf[:n]), ch.name,
+                            f"{ch.ids[0]:>6} {ch.ids[1]:>6}  {_utc(piece.t)}  {ch.rate:g} sps  {n} samples")
             piece.buf = piece.buf[n:]
             piece.t += n / ch.rate
 
     def _flush(self, ch, piece):
         self._emit(ch, piece, everything=True)
 
-    def _broadcast(self, block):
+    def _broadcast(self, block, name, what):
+        """Send one block to every client, numbered in the Scream trailer (one datagram number for
+        all clients), and list it in Block Tx."""
+        number = self.number
+        packet = gcf.scream_packet(block, number, name, self.protocol)
+        self.number = (number + 1) % gcf.NUMBER_SPAN[self.protocol]
         for addr, c in list(self.clients.items()):
-            self._send(block, addr)
+            self._send(packet, addr)
             c["blocks"] += 1
         self.blocks_sent += 1
+        self.tx.append(f"{time.strftime('%H:%M:%S')}  #{number:<8d} {what}  {len(packet)} bytes  "
+                       f"-> {len(self.clients)} client{'s' if len(self.clients) != 1 else ''}")
 
     def _channel(self, rec):
         sid = rec.sid
@@ -335,6 +407,9 @@ class GcfServer(asyncio.DatagramProtocol):
         if ch is not None and abs(ch.rate - rec.rate) < 1e-9:
             return ch
         if sid in self._skipped and ch is None:
+            return None
+        if self.max_rate <= 0:
+            self._skip(sid, "only status blocks are sent (Channels up to 0)")
             return None
         if rec.rate > self.max_rate:
             self._skip(sid, f"{rec.rate:g} sps is above the limit of {self.max_rate:g} sps")
@@ -382,9 +457,13 @@ class GcfServer(asyncio.DatagramProtocol):
         return ids
 
     def _save_ids(self):
-        if self._ids_dirty and self.state is not None:
+        if self.state is None:
+            return
+        if self._ids_dirty:
             self.state.set(STATE_KEY, dict(self._ids))
             self._ids_dirty = False
+        if self.state.get(NUMBER_KEY) != self.number:      # numbers go on after a restart
+            self.state.set(NUMBER_KEY, self.number)
 
     def status_text(self, station):
         """Status block text of one station: who sends, its SeedLink port and its channels."""
@@ -416,6 +495,7 @@ class GcfServer(asyncio.DatagramProtocol):
                 log.info("GCF server: client %s:%d timed out", addr[0], addr[1])
         if not self.clients:
             self._channels.clear()
+            self._stations.clear()
             self._save_ids()
             return
         for ch in list(self._channels.values()):
@@ -423,10 +503,11 @@ class GcfServer(asyncio.DatagramProtocol):
                 if now - p.used > PIECE_IDLE:
                     self._flush(ch, p)
                     ch.pieces.remove(p)
-        for station in sorted({".".join(sid.split(".")[:2]) for sid in self._channels}):
+        for station, sid in sorted(self._stations.items()):     # also stations whose channels are not sent
             if now - self._status_sent.get(station, 0.0) >= STATUS_EVERY:
                 self._status_sent[station] = now
-                sid = next(s for s in self._channels if s.startswith(station + "."))
-                system = self._channels[sid].ids[0]
-                self._broadcast(gcf.encode_status(system, system[:4] + "00", now, self.status_text(station)))
+                system = self.ids_for(sid)[0]
+                stream = system[:4] + "00"
+                self._broadcast(gcf.encode_status(system, stream, now, self.status_text(station)),
+                                source_name(sid, (system, stream)), f"{system:>6} {stream:>6}  status")
         self._save_ids()

@@ -15,7 +15,7 @@
 ; by setup or uninstall (they keep the folder name SeisZone).
 
 #ifndef AppVer
-  #define AppVer "2.3.1"
+  #define AppVer "2.4.0"
 #endif
 #define AppName "SeismoVerse"
 #define Exe "SeismoVerse.exe"

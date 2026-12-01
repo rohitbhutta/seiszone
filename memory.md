@@ -53,6 +53,14 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   installed and running on this PC since 14:41; its daily update check works. Next update: raise the version, build,
   `python installer/publish.py --notes-file notes.md` (dry run first).
 
+* **2026-12-01 night - 2.4.0 = Data server phase 1, built on local branch
+  release/data-server-2.4.0 (includes 2.3.1), NOT pushed; 399 passed:** Scream-protocol datagrams (v45 default,
+  v40 option; gcf.scream_packet), GCFACKN\0 / GCFNOSV\0, broadcast clients, 0 = status only,
+  Time-out / Edit / Block Tx, warning + "switch it on?" when computers are added while the GCF
+  server is off. On this PC the GCF server is still OFF in config (the user must tick it after
+  installing). Next: the user tests with the earlier viewer on the second PC; phase 2 (TCP gap
+  recovery + server buffer) waits for the user's OK.
+
 * **2026-12-01 - Data server vs "My Server" check, plan waiting for OK:**
   docs/reports/2026-12-01-data-server-like-my-server-plan.md. GCF server never switched on;
   packets lack the Scream trailer (v45 like the instruments, or documented v40); no GCFACKN to

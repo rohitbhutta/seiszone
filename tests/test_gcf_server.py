@@ -98,10 +98,10 @@ def test_protocol_blocks_status_and_backfill(tmp_path):
         loop = asyncio.get_running_loop()
         tr, cl = await loop.create_datagram_endpoint(Client, remote_addr=("127.0.0.1", port))
         tr.sendto(b"GCFPING")
-        assert await asyncio.wait_for(cl.got.get(), 2) == b"GCFACKN"
-        assert not srv.clients
-        tr.sendto(b"GCFSEND:B")
-        await asyncio.sleep(0.1)
+        assert await asyncio.wait_for(cl.got.get(), 2) == b"GCFACKN\0"      # zero-terminated, as the
+        assert not srv.clients                                               # earlier viewer answers
+        tr.sendto(b"GCFSEND:B\0")                                           # as the earlier viewer asks
+        assert await asyncio.wait_for(cl.got.get(), 2) == b"GCFACKN\0"      # acknowledged (2.4.0)
         assert len(srv.clients) == 1 and srv.peers()[0]["params"] == "B"
         assert "Added client 127.0.0.1" in srv.control[-1]
         # live data from 16:10:00.37 (not on a whole second), then a backfill of 16:00:00.2 - 16:01
@@ -120,6 +120,11 @@ def test_protocol_blocks_status_and_backfill(tmp_path):
         data = await _drain(cl.got)
         blocks = [gcf.parse_datagram(d) for d in data]
         assert all(b is not None for b in blocks)
+        # every datagram numbered like the instruments' (version 45), one counter, no gaps
+        trailers = [gcf.scream_trailer(d, b.size) for d, b in zip(data, blocks)]
+        assert [t[0] for t in trailers] == [45] * len(data) and all(len(d) == b.size + 65 for d, b in zip(data, blocks))
+        assert [t[1] for t in trailers] == list(range(trailers[0][1], trailers[0][1] + len(data)))
+        assert {t[2] for t in trailers if t[2].startswith("KAND-HN0J")} == {"KAND-HN0J/KA.KAND/SeismoVerse"}
         status = [b.status_text for b in blocks if b.is_status]
         assert len(status) == 1 and status[0].startswith("SeismoVerse ") and "KA.KAND KANGSABATI DOWN" in status[0]
         assert "seedlink=18000" in status[0] and "KAND HN0JZ0 = KA.KAND.0J.HNZ" in status[0]
@@ -139,7 +144,7 @@ def test_protocol_blocks_status_and_backfill(tmp_path):
         rest = [gcf.parse_datagram(d) for d in await _drain(cl.got)]
         assert sum(len(b.samples) for b in rest if not b.is_status) == (6000 - 63) % 200 + (6000 - 80) % 200
         tr.sendto(b"GCFSTOP")
-        assert await asyncio.wait_for(cl.got.get(), 2) == b"GCFACKN"
+        assert await asyncio.wait_for(cl.got.get(), 2) == b"GCFACKN\0"
         await asyncio.sleep(0.05)
         assert not srv.clients and "Removed client" in srv.control[-1]
         tr.close()
@@ -160,7 +165,7 @@ def test_client_timeout_and_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(gcf_server, "MAX_CLIENTS", 1)
     srv.datagram_received(b"GCFSEND:B", ("10.0.0.2", 1567))
     srv.datagram_received(b"GCFSEND:B", ("10.0.0.3", 1567))
-    assert list(srv.clients) == [("10.0.0.2", 1567)] and sent[-1] == (b"GCFNOSV", ("10.0.0.3", 1567))
+    assert list(srv.clients) == [("10.0.0.2", 1567)] and sent[-1] == (b"GCFNOSV\0", ("10.0.0.3", 1567))
     srv.transport = None
 
 
@@ -263,7 +268,7 @@ def test_hand_added_client_gets_data_without_asking(tmp_path):
         more, _y = records(SID, T0 + 10, 400, seed=6)
         for r in more:
             hub.add_record(r, "t")
-        assert not [d for d in await _drain(cl.got) if d != b"GCFACKN"]   # nothing more is sent
+        assert not [d for d in await _drain(cl.got) if d != gcf.ACKN]     # nothing more is sent
         # a computer that asked by itself and is then added by hand stays, now kept
         tr2, cl2 = await loop.create_datagram_endpoint(Client, remote_addr=("127.0.0.1", port))
         tr2.sendto(b"GCFSEND:B")
@@ -305,4 +310,177 @@ def test_engine_applies_hand_added_clients(tmp_path):
         eng.apply_settings().result(10)
         assert eng.status()["gcf_server"]["peers"] == []
     finally:
+        eng.stop()
+
+
+# ------------------------------------------------------------------------------------------
+# 2.4.0: datagrams and replies like the earlier viewer's own server ("My Server")
+# ------------------------------------------------------------------------------------------
+def _fortimus_datagrams():
+    import struct
+    with open(os.path.join(os.path.dirname(__file__), "data", "fortimus_udp.bin"), "rb") as fh:
+        d = fh.read()
+    out, pos = [], 0
+    while pos < len(d):
+        n = struct.unpack_from(">I", d, pos)[0]
+        out.append(d[pos + 4:pos + 4 + n])
+        pos += 4 + n
+    return out
+
+
+def test_scream_datagrams_like_the_instruments():
+    """The trailer that numbers each datagram: read from a real Fortimus's datagrams, written
+    the same way (version 45) or as the maker's DM24 manual describes version 40."""
+    real = [d for d in _fortimus_datagrams() if len(d) > 100]
+    got = [gcf.scream_trailer(d, gcf.parse_block(d).size) for d in real]
+    assert got[0] == (45, 69137, "A46D-ACC/Ainstrument/FMUS-A46D") and got[1] == (45, 69138, "A46D-AXL/MEMS/FMUS-A46D")
+    assert [n for _v, n, _s in got] == sorted(n for _v, n, _s in got)
+    block = gcf.encode_block("KAND", "HN0JZ0", T0, 100, list(range(200)))
+    v45 = gcf.scream_packet(block, 0x123456, "KAND-HN0J/KA.KAND/SeismoVerse")
+    assert len(v45) == len(block) + 65 and v45[:len(block)] == block                  # not padded
+    assert v45[len(block):len(block) + 5] == bytes([0x2D, 0x12, 0x34, 0x56, 29])
+    assert gcf.scream_trailer(v45, len(block)) == (45, 0x123456, "KAND-HN0J/KA.KAND/SeismoVerse")
+    v40 = gcf.scream_packet(block, 0x123456, "KAND-HN0J/KA.KAND/SeismoVerse", version=40)
+    assert len(v40) == 1024 + 53 and v40[1024:1028] == bytes([40, 1, 0x34, 0x56])     # 2-byte number
+    assert gcf.scream_trailer(v40, len(block)) == (40, 0x3456, "KAND-HN0J/KA.KAND/SeismoVerse")
+    for d in (v45, v40):                     # SeismoVerse's own client reads the block from both
+        b = gcf.parse_datagram(d)
+        assert b.stream_id == "HN0JZ0" and b.samples == list(range(200))
+    assert gcf.scream_trailer(block, len(block)) is None                                # a bare block
+    assert gcf.scream_packet(block, (1 << 24) + 5, "x")[len(block) + 1:len(block) + 4] == bytes([0, 0, 5])
+    long_name = gcf.scream_packet(block, 1, "N" * 100)
+    assert len(long_name) == len(block) + 65 and long_name[len(block) + 4] == 59 and long_name[-1:] == b"\0"
+
+
+def test_replies_like_the_earlier_viewers_server(tmp_path):
+    """GCFPING / GCFSEND:B / GCFSTOP (sent with or without the zero byte) are answered with
+    "GCFACKN\\0"; little-endian (GCFSEND:L) is refused with "GCFNOSV\\0"; when the server stops,
+    every client gets "GCFNOSV\\0" (not when the engine replaces it on the same port)."""
+    srv = GcfServer(DataHub(), State(str(tmp_path / "s.json")))
+    sent = []
+    srv._send = lambda data, addr: sent.append((data, addr))
+    srv.transport = object()
+    a, b, c = ("10.0.0.2", 1567), ("10.0.0.3", 1567), ("10.0.0.4", 1567)
+    srv.datagram_received(b"GCFPING\0", a)
+    srv.datagram_received(b"GCFSEND:B\0", a)
+    assert sent == [(b"GCFACKN\0", a), (b"GCFACKN\0", a)] and srv.clients[a]["params"] == "B"
+    srv.datagram_received(b"GCFSEND\0", b)             # no byte order: big-endian
+    assert srv.clients[b]["params"] == "B" and sent[-1] == (b"GCFACKN\0", b)
+    srv.datagram_received(b"GCFSEND:B", a)             # a refresh is acknowledged too
+    assert sent[-1] == (b"GCFACKN\0", a) and len(srv.clients) == 2
+    srv.datagram_received(b"GCFSEND:L\0", c)
+    assert c not in srv.clients and sent[-1] == (b"GCFNOSV\0", c) and "GCFSEND:L" in srv.control[-1]
+    srv.datagram_received(b"GCFSTOP\0", b)
+    assert b not in srv.clients and sent[-1] == (b"GCFACKN\0", b)
+    srv.set_fixed([("192.168.0.113", 1567)])
+    pulls = srv.pull_clients()
+    assert list(pulls) == [a]
+    del sent[:]
+    srv.transport = None
+    srv.close(farewell=False)
+    assert sent == []
+    srv2 = GcfServer(DataHub(), State(str(tmp_path / "s.json")))
+    srv2._send = lambda data, addr: sent.append((data, addr))
+    srv2.adopt(pulls)
+    srv2.set_fixed([("192.168.0.113", 1567)])
+    assert set(srv2.clients) == {a, ("192.168.0.113", 1567)} and srv2.clients[a]["blocks"] == 0
+    srv2.close()
+    assert sorted(sent) == sorted([(b"GCFNOSV\0", a), (b"GCFNOSV\0", ("192.168.0.113", 1567))])
+
+
+def test_numbers_go_on_after_a_restart_and_status_only(tmp_path):
+    """One datagram counter for all streams, kept in the State: a restarted server goes on
+    where it stopped (the earlier viewer sees no false gap). "Channels up to" 0 sends only the
+    status blocks, as the earlier viewer's server does with a limit of 0."""
+    state = State(str(tmp_path / "s.json"))
+    srv = GcfServer(DataHub(), state)
+    sent = []
+    srv._send = lambda data, addr: sent.append(data)
+    srv.transport = object()
+    srv.datagram_received(b"GCFSEND:B\0", ("10.0.0.2", 1567))
+    for r in records(SID, T0, 1000)[0] + records("KA.KAND.9J.MNZ", T0, 50, rate=5.0)[0]:
+        srv.on_record(r, "t")
+    srv.tick(now=srv.clients[("10.0.0.2", 1567)]["last"] + 1)
+    data = [d for d in sent if len(d) > 40]
+    numbers = [gcf.scream_trailer(d, gcf.parse_datagram(d).size)[1] for d in data]
+    assert numbers == list(range(len(data))) and srv.number == len(data)
+    assert len(srv.tx) == len(data) and "#0 " in srv.tx[0] and "KAND HN0JZ0" in srv.tx[0]
+    assert any("status" in line for line in srv.tx)
+    srv.transport = None
+    srv.close(farewell=False)
+    state.flush()
+    again = GcfServer(DataHub(), State(state.path), max_rate=0)
+    assert again.number == len(data)
+    sent.clear()
+    again._send = lambda d, addr: sent.append(d)
+    again.transport = object()
+    again.datagram_received(b"GCFSEND:B\0", ("10.0.0.2", 1567))
+    for r in records(SID, T0 + 20, 500)[0]:
+        again.on_record(r, "t")
+    again.tick(now=again.clients[("10.0.0.2", 1567)]["last"] + 1)
+    blocks = [gcf.parse_datagram(d) for d in sent if len(d) > 40]
+    assert blocks and all(b.is_status for b in blocks)                          # status only
+    assert gcf.scream_trailer(sent[-1], blocks[-1].size)[1] == len(data)         # numbering goes on
+    assert any("only status blocks are sent" in line for line in again.control)
+
+
+def test_broadcast_addresses_can_be_sent_to(tmp_path):
+    """A computer added by hand may be a broadcast address (255.255.255.255, 192.168.0.255), as
+    in the earlier viewer: Windows refuses those sends (WinError 10013) unless the socket allows
+    broadcast. Checked on the socket only - nothing is broadcast."""
+    async def main():
+        srv = GcfServer(DataHub(), State(str(tmp_path / "s.json")))
+        await srv.open("127.0.0.1", 0)
+        sock = srv.transport.get_extra_info("socket")
+        flag = sock.getsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST)
+        srv.close()
+        return flag
+    assert asyncio.run(main())
+    assert gcf_server.parse_client("255.255.255.255") == ("255.255.255.255", 1567)
+    assert gcf_server.parse_client("192.168.0.255:1568") == ("192.168.0.255", 1568)
+
+
+def test_engine_keeps_pulling_computers_when_settings_change(tmp_path):
+    """Apply with a new channel limit or datagram version (same port): a computer that pulls
+    keeps getting data at once (no wait for its next request, no GCFNOSV); the status shows the
+    version and the Block Tx lines. Loopback, random port."""
+    from seiszone.config import Config
+    from seiszone.core.engine import Engine
+    cfg = Config(str(tmp_path / "config.json"))
+    cfg.update_section("gcf_server", {"enabled": True, "bind": "127.0.0.1", "port": 0, "clients": []})
+    cfg.update_section("seedlink_server", {"enabled": False})
+    cfg.update_section("gecko", {"enabled": False})
+    eng = Engine(cfg, State(str(tmp_path / "state.json")))
+    eng.start()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.settimeout(2)
+    try:
+        for _ in range(100):
+            if eng.status()["gcf_server"]["listening"]:
+                break
+            __import__("time").sleep(0.05)
+        st = eng.status()["gcf_server"]
+        assert st["protocol"] == 45 and st["tx"] == []
+        sock.sendto(b"GCFSEND:B\0", ("127.0.0.1", st["port"]))
+        assert sock.recvfrom(100)[0] == b"GCFACKN\0"
+        me = "%s:%d" % sock.getsockname()
+        assert [p["address"] for p in eng.status()["gcf_server"]["peers"]] == [me]
+        cfg.update_section("gcf_server", {"max_rate": 500, "protocol": 40})
+        eng.apply_settings().result(10)
+        st = eng.status()["gcf_server"]
+        assert st["protocol"] == 40 and st["max_rate"] == 500
+        assert [p["address"] for p in st["peers"]] == [me]          # still served, not told to stop
+        sock.settimeout(0.3)
+        try:
+            extra = sock.recvfrom(100)[0]
+        except socket.timeout:
+            extra = None
+        assert extra != b"GCFNOSV\0"
+        cfg.update_section("gcf_server", {"enabled": False})
+        eng.apply_settings().result(10)
+        sock.settimeout(2)
+        assert sock.recvfrom(100)[0] == b"GCFNOSV\0"                # switched off: told
+    finally:
+        sock.close()
         eng.stop()

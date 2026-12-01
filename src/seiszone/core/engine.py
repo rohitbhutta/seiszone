@@ -42,7 +42,8 @@ from .links import RECEIVING
 from .packet_store import PacketStore
 from .recorder import RecordingManager
 from .seedlink_client import SeedLinkClient
-from .gcf_server import GcfServer, client_list
+from .gcf import SCREAM_VERSIONS
+from .gcf_server import DEFAULT_PROTOCOL, GcfServer, client_list
 from .seedlink_server import SeedLinkServer
 from .stationxml import ResponseStore
 
@@ -157,7 +158,7 @@ class Engine:
         self.gcf_server = None        # GcfServer while its UDP port is open
         self._gs_port = None
         self._gs_error = ""
-        self._gs_cfg = None           # (enabled, bind, port, max_rate) it was opened with
+        self._gs_cfg = None           # (enabled, bind, port, max_rate, protocol) it was opened with
         self._last_status_log = 0.0
         self._last_retry = 0.0
         self._last_flush = 0.0
@@ -589,7 +590,13 @@ class Engine:
             max_rate = float(s.get("max_rate", 1000))
         except (TypeError, ValueError):
             max_rate = 1000.0
-        return bool(s.get("enabled", False)), s.get("bind") or "0.0.0.0", port, max_rate
+        try:
+            protocol = int(s.get("protocol", DEFAULT_PROTOCOL))
+        except (TypeError, ValueError):
+            protocol = DEFAULT_PROTOCOL
+        if protocol not in SCREAM_VERSIONS:
+            protocol = DEFAULT_PROTOCOL
+        return bool(s.get("enabled", False)), s.get("bind") or "0.0.0.0", port, max_rate, protocol
 
     def _gcf_names(self):
         """{sid: (system id, stream id)} of the channels read over GCF: the GCF server sends
@@ -611,7 +618,7 @@ class Engine:
     async def _open_gcf_server(self, cfg=None):
         if cfg is None:
             cfg = self._gs_cfg = self._gcf_server_settings()
-        enabled, bind, port, max_rate = cfg
+        enabled, bind, port, max_rate, protocol = cfg
         if not enabled:
             self._gs_error = ""
             return
@@ -619,7 +626,7 @@ class Engine:
             return
         server = GcfServer(self.hub, self.state, max_rate=max_rate,
                            seedlink_port=self._sl_port if self._sl_server is not None else None,
-                           gcf_names=self._gcf_names())
+                           gcf_names=self._gcf_names(), protocol=protocol)
         try:
             self._gs_port = await server.open(bind, port)
         except OSError as e:
@@ -633,27 +640,40 @@ class Engine:
             return
         self.gcf_server = server
         self._gs_error = ""
-        log.info("GCF server listening on UDP %s:%d (channels up to %g sps)", bind, self._gs_port, max_rate)
+        log.info("GCF server listening on UDP %s:%d (channels up to %g sps, datagram version %d)",
+                 bind, self._gs_port, max_rate, protocol)
         server.set_fixed(self._gcf_fixed())
 
     def _gcf_fixed(self):
         """[(ip, port)] of the computers added by hand (config["gcf_server"]["clients"])."""
         return client_list((self.config.get("gcf_server") or {}).get("clients"))
 
-    def _close_gcf_server(self):
+    def _close_gcf_server(self, farewell=True):
         srv, self.gcf_server = self.gcf_server, None
         self._gs_port, self._gs_error = None, ""
         if srv is not None:
-            srv.close()
+            srv.close(farewell=farewell)
+
+    async def _reopen_gcf_server(self):
+        """New GCF server settings. When it stays on the same address and port (only the channel
+        limit or the datagram version changed), the computers that pull from it go on getting
+        data at once instead of after their next request, and are not told it stopped."""
+        new, old, srv = self._gcf_server_settings(), self._gs_cfg, self.gcf_server
+        keep = srv.pull_clients() if srv is not None and old and new[0] and new[1:3] == old[1:3] else None
+        self._close_gcf_server(farewell=keep is None)
+        await self._open_gcf_server()
+        if keep and self.gcf_server is not None:
+            self.gcf_server.adopt(keep)
 
     def _gcf_server_status(self):
-        enabled, bind, port, max_rate = self._gs_cfg or self._gcf_server_settings()
+        enabled, bind, port, max_rate, protocol = self._gs_cfg or self._gcf_server_settings()
         srv = self.gcf_server
         return {"enabled": enabled, "bind": bind, "port": self._gs_port or port, "max_rate": max_rate,
-                "listening": srv is not None, "error": self._gs_error,
+                "protocol": protocol, "listening": srv is not None, "error": self._gs_error,
                 "fixed": [f"{ip}:{p}" for ip, p in self._gcf_fixed()],
                 "clients": len(srv.clients) if srv else 0, "peers": srv.peers() if srv else [],
-                "blocks": srv.blocks_sent if srv else 0, "control": list(srv.control) if srv else []}
+                "blocks": srv.blocks_sent if srv else 0, "control": list(srv.control) if srv else [],
+                "tx": list(srv.tx) if srv else []}
 
     def _gcf_server_text(self):
         if not (self._gs_cfg or self._gcf_server_settings())[0]:
@@ -766,8 +786,7 @@ class Engine:
             elif self.server is not None:
                 self.server.organization = self.config.get("seedlink_server", "organization") or "SeismoVerse"
             if self._gcf_server_settings() != self._gs_cfg or (self._gs_cfg[0] and self.gcf_server is None):
-                self._close_gcf_server()
-                await self._open_gcf_server()
+                await self._reopen_gcf_server()
             elif self.gcf_server is not None:   # the SeedLink port it names may have changed
                 self.gcf_server.seedlink_port = self._sl_port if self._sl_server is not None else None
                 self.gcf_server.set_fixed(self._gcf_fixed())     # clients added / removed by hand

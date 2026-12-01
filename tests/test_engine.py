@@ -24,7 +24,7 @@ from test_gecko_gcf import TEDT_MAP, TEDT_SIDS, FakeScream
 
 from seiszone import VERSION
 from seiszone.config import Config, State
-from seiszone.core import cli, links, mseed, recorder
+from seiszone.core import cli, gcf, links, mseed, recorder
 from seiszone.core import probe as probe_mod
 from seiszone.core.engine import Engine
 from seiszone.core.hub import DataHub
@@ -717,12 +717,13 @@ def test_gcf_data_server_switched_on_busy_port_and_off(make_engine, monkeypatch)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as c:
         c.settimeout(3)
         c.sendto(b"GCFPING", ("127.0.0.1", port))
-        assert c.recvfrom(100)[0] == b"GCFACKN"
+        assert c.recvfrom(100)[0] == gcf.ACKN                     # "GCFACKN" + zero byte (2.4.0)
         c.sendto(b"GCFSEND:B", ("127.0.0.1", port))
+        assert c.recvfrom(100)[0] == gcf.ACKN                     # GCFSEND is acknowledged too
         wait_for(lambda: e.status()["gcf_server"]["clients"] == 1, 5, "the client")
         assert e.status()["gcf_server"]["peers"][0]["params"] == "B"
         c.sendto(b"GCFSTOP", ("127.0.0.1", port))
-        assert c.recvfrom(100)[0] == b"GCFACKN"
+        assert c.recvfrom(100)[0] == gcf.ACKN
     e.config.update_section("gcf_server", {"enabled": False})
     e.apply_settings().result(5)
     assert not e.status()["gcf_server"]["listening"]
