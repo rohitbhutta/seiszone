@@ -209,7 +209,8 @@ class GcfServer(asyncio.DatagramProtocol):
         self.protocol = protocol if protocol in gcf.SCREAM_VERSIONS else DEFAULT_PROTOCOL
         self.transport = None
         self.receiver = None         # GcfReceiver sharing this socket (gets the datagrams that are not requests)
-        self.about = None            # fn() -> dict: what this PC answers to "SVFIND" (engine)
+        self.about = None            # fn(ip) -> dict: what this PC answers to "SVFIND" (engine)
+        self.on_bye = None           # fn(addr, info): another PC ends a link (engine)
         self.find_port = peer_find.FIND_PORT     # where other SeismoVerse PCs answer "who is there?"
         self._invited = {}           # (ip, port) -> time this server last asked it to switch Receive on
         self.answers = {}            # (ip, port) of a computer added by hand -> (time, its SVHERE dict)
@@ -266,13 +267,18 @@ class GcfServer(asyncio.DatagramProtocol):
         cmd = bytes(data[:64]).strip(b" \t\r\n\0").upper() if len(data) <= 64 else b""
         now = time.time()
         if peer_find.is_find(data):                  # who is here? (Find SeismoVerse PCs / a check)
-            self._send(peer_find.here_packet(self._about()), addr)
+            self._send(peer_find.here_packet(self._about(addr[0])), addr)
             return
         info = peer_find.parse_here(data)
         if info is not None:                         # the answer of a computer this server checks
             self._answered(addr, info, now)
             if self.receiver is not None:            # or of one the receiver asks for data
                 self.receiver.here(addr, info, now)
+            return
+        bye = peer_find.parse_bye(data)
+        if bye is not None:                          # another PC ends a link (engine.on_bye)
+            if self.on_bye is not None:
+                self.on_bye(addr, bye)
             return
         if not cmd.startswith((b"GCFPING", b"GCFSEND", b"GCFSTOP")):
             if self.receiver is not None:
@@ -326,9 +332,9 @@ class GcfServer(asyncio.DatagramProtocol):
         # Windows reports an ICMP "port unreachable" (a client that went away) on the next receive
         log.debug("GCF server: %s", exc)
 
-    def _about(self):
+    def _about(self, ip=None):
         try:
-            info = dict(self.about() if self.about else {})
+            info = peer_find.ask_about(self.about, ip)
         except Exception:  # noqa: BLE001 - an answer must never break the server
             info = {}
         info.setdefault("version", VERSION)
@@ -389,6 +395,16 @@ class GcfServer(asyncio.DatagramProtocol):
             if c.get("fixed"):
                 c["check"] = st
 
+    def say_bye(self, addr):
+        """Tell a computer this server no longer sends to it (SVBYE, to its GCF port and its find
+        port, twice: UDP may lose one): a SeismoVerse there drops this PC and its channels."""
+        if addr[0].endswith(".255") or addr[0] == "255.255.255.255":
+            return
+        pkt = peer_find.bye_packet("sender", "gcf", self._about(), addr[1])
+        for _ in range(2):
+            self._send(pkt, addr)
+            self._send(pkt, (addr[0], self.find_port))
+
     def _send(self, data, addr):
         if self.transport is not None:
             try:
@@ -435,7 +451,10 @@ class GcfServer(asyncio.DatagramProtocol):
         for addr, c in list(self.clients.items()):
             if c.get("fixed") and addr not in want:
                 del self.clients[addr]
-                self._note(f"Removed client {addr[0]}:{addr[1]} (removed by hand)")
+                self.answers.pop(addr, None)
+                self.say_bye(addr)
+                self._note(f"Removed client {addr[0]}:{addr[1]} (removed by hand): it is told so and drops "
+                           "this PC's channels")
                 log.info("GCF server: client %s:%d removed by hand", addr[0], addr[1])
         added = False
         for addr in want:

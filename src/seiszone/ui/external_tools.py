@@ -99,10 +99,12 @@ class ExternalToolsDialog(QDialog):
         self.setWindowTitle("External tools")
         self.resize(820, 340)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(
+        intro = QLabel(
             "Programs that get a selection of a viewer (Shift+drag, then the selection menu). The "
             "selected channels are written as miniSEED files and the program is started with them.\n"
-            "Arguments: {files} = the files (the default), {folder}, {t0}, {t1} (UTC), {sids}."))
+            "Arguments: {files} = the files (the default), {folder}, {t0}, {t1} (UTC), {sids}.")
+        intro.setWordWrap(True)          # never wider than a small screen
+        lay.addWidget(intro)
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Name", "Program", "Arguments"])
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)

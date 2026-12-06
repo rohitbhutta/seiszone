@@ -5,13 +5,13 @@ Stop and Open folder. Bottom: "New recording" - name, folder, channels (all chan
 that appear later, or a chosen list), sample rates, file length and file layout, with the free
 disk space of the folder.
 
-Sample rates (2.6.0, like the earlier viewer's "Auto Record - High / Low Sample Rates" with its
-"Sample Rates >=" limit): all, high (N sps and more), low (below N sps) or only the rates ticked
-(one box per rate of the channels SeismoVerse has). With "All channels" the choice is kept by
-the recording, also for channels that appear later; with "Only the channels ticked below" it
-ticks the channels of those rates. Every channel is recorded at the rate its instrument sends
-(nothing is resampled; the instrument sets its rates). The channel list shows each rate. Recordings run until the user stops them and SeisZone never deletes their files;
-low disk space only warns.
+Sample rate (2.7.0): "Original sample rate" - every channel exactly as its instrument sends it -
+or "Custom sample rate" N sps: channels faster than N are low-pass filtered and resampled down
+to N (core/resample.py) into the folder "<folder>/N sps". A custom rate above the rate of a
+channel of the recording is refused: the dialog says so in red, names those channels, and Start
+recording stays off until the rate is lowered or they are unticked ("Untick them" does that).
+The channel list shows each rate. Recordings run until the user stops them and SeisZone never
+deletes their files; low disk space only warns.
 
 The dialog is a window of its own (minimize and maximize buttons, its own taskbar button) that
 can stay open beside SeisZone. A divider between the two parts is dragged up or down to give
@@ -25,13 +25,13 @@ import time
 
 from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDialog, QFileDialog,
                                QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QScrollArea,
                                QSizePolicy, QSpinBox, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import paths
-from ..core.recorder import RATE_LIMIT, rate_wanted, rates_text
+from ..core.recorder import RATE_LIMIT, custom_folder, rates_text
 from . import theme
 
 log = logging.getLogger("seiszone")
@@ -39,8 +39,8 @@ log = logging.getLogger("seiszone")
 FILE_MINUTES = [(15, "15 minutes"), (30, "30 minutes"), (60, "60 minutes")]
 LAYOUTS = [("channel", "One file per channel"), ("station", "One file per station (all its channels)")]
 COLUMNS = ["Name", "State", "Started (UTC)", "Channels", "Files", "Size", "Last write", "Folder", "Errors"]
-RATE_CHOICES = [("all", "All sample rates"), ("high", "High sample rates: from"), ("low", "Low sample rates: below"),
-                ("only", "Only these sample rates:")]
+RATE_CHOICES = [("original", "Original sample rate"), ("custom", "Custom sample rate")]
+SLOW_LISTED = 6           # channels named in the red note (the rest are counted)
 ID_ROLE = Qt.UserRole + 1
 
 
@@ -59,11 +59,12 @@ def open_folder(folder):
 
 
 def channels_text(sids, rates=None):
+    rate = f", {rates_text(rates)}" if rates else ""
     if sids is None:
-        return "all channels" + (f", {rates_text(rates)}" if rates else "")
+        return "all channels" + rate
     if len(sids) <= 3:
-        return ", ".join(sids)
-    return f"{len(sids)} channels"
+        return ", ".join(sids) + rate
+    return f"{len(sids)} channels" + rate
 
 
 def disk_text(free, warning):
@@ -118,6 +119,7 @@ class RecordDialog(QDialog):
         self.name.setPlaceholderText("A name for this recording")
         self.folder = QLineEdit(rec.get("folder") or paths.recordings_dir())
         self.folder.textChanged.connect(lambda *_: self._update_disk())
+        self.folder.textChanged.connect(lambda *_: hasattr(self, "start_button") and self._update_count())
         browse = QPushButton("Browse...")
         browse.clicked.connect(self._browse)
         frow = QHBoxLayout()
@@ -166,31 +168,38 @@ class RecordDialog(QDialog):
         self.rate_mode = QComboBox()
         for key, text in RATE_CHOICES:
             self.rate_mode.addItem(text, key)
-        self.rate_mode.setToolTip("Which sample rates are recorded. Nothing is resampled: every channel is recorded "
-                                  "at the rate its instrument sends.")
-        self.rate_limit = QSpinBox()
-        self.rate_limit.setRange(1, 5000)
-        self.rate_limit.setSuffix(" sps")
-        self.rate_limit.setValue(int(RATE_LIMIT))
-        self.rate_limit.setToolTip("High: this rate and more. Low: below this rate.")
-        self.rate_boxes = {}
-        rates_now = sorted({r for r in self._rates.values() if r > 0}, reverse=True)
+        self.rate_mode.setToolTip("Original: every channel exactly as its instrument sends it. Custom: channels "
+                                  "faster than the rate you choose are filtered and resampled down to it.")
+        self.rate_value = QSpinBox()
+        self.rate_value.setRange(1, 5000)
+        self.rate_value.setSuffix(" sps")
+        rates_now = sorted({r for r in self._rates.values() if r > 0})
+        self.rate_value.setValue(max(1, int(min([RATE_LIMIT] + rates_now[:1]))))
+        self.rate_value.setToolTip("The sample rate of the recording. It cannot be above the rate an instrument "
+                                   "sends (a sample rate is never raised).")
         rrow = QHBoxLayout()
         rrow.addWidget(self.rate_mode)
-        rrow.addWidget(self.rate_limit)
-        for r in rates_now:
-            n = sum(1 for x in self._rates.values() if abs(x - r) < 1e-9)
-            tick = QCheckBox(f"{r:g} sps ({n})")        # (not "box": that is the recordings list)
-            tick.setToolTip(f"{n} channel{'s' if n != 1 else ''} at {r:g} samples per second now")
-            tick.toggled.connect(lambda *_: self._rates_changed())
-            self.rate_boxes[r] = tick
-            rrow.addWidget(tick)
+        rrow.addWidget(self.rate_value)
         rrow.addStretch(1)
+        self.rate_flag = QLabel()           # red: the custom rate is above some channels' own rate
+        self.rate_flag.setWordWrap(True)
+        self.rate_flag.setTextFormat(Qt.PlainText)
+        self.rate_flag.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.rate_flag.setStyleSheet(f"color: {c['danger']}; font-weight: 600;")
+        self.rate_flag.hide()
+        self.untick_slow = QPushButton("Untick them")
+        self.untick_slow.setToolTip("Record only the ticked channels, without the channels slower than the custom rate")
+        self.untick_slow.setAutoDefault(False)
+        self.untick_slow.clicked.connect(lambda _=False: self.untick_slower())
+        self.untick_slow.hide()
+        frow2 = QHBoxLayout()
+        frow2.addWidget(self.rate_flag, 1)
+        frow2.addWidget(self.untick_slow, 0, Qt.AlignTop)
         self.rate_note = QLabel()
         self.rate_note.setWordWrap(True)
         self.rate_note.setStyleSheet(f"color: {c['muted']};")
         self.rate_mode.currentIndexChanged.connect(lambda *_: self._rates_changed())
-        self.rate_limit.valueChanged.connect(lambda *_: self._rates_changed())
+        self.rate_value.valueChanged.connect(lambda *_: self._rates_changed())
 
         self.minutes = QComboBox()
         for m, text in FILE_MINUTES:
@@ -222,7 +231,8 @@ class RecordDialog(QDialog):
         form.addRow("Channels", self.all_radio)
         form.addRow("", crow)
         form.addRow("", self.channel_list)
-        form.addRow("Sample rates", rrow)
+        form.addRow("Sample rate", rrow)
+        form.addRow("", frow2)
         form.addRow("", self.rate_note)
         form.addRow("File length", self.minutes)
         form.addRow("Files", self.layout_box)
@@ -324,7 +334,7 @@ class RecordDialog(QDialog):
             item.setForeground(8, danger)
             tip = [f"{s.get('name', '')} ({s['id']})", f"Folder: {s.get('folder', '')}",
                    "Channels: " + ("all (also new ones)" if s.get("sids") is None else ", ".join(s["sids"])),
-                   "Sample rates: " + rates_text(s.get("rates")),
+                   "Sample rate: " + rates_text(s.get("rates")),
                    f"File length: {s.get('file_minutes')} min, "
                    + ("one file per channel" if s.get("layout") == "channel" else "one file per station")]
             if s.get("stopped"):
@@ -415,38 +425,45 @@ class RecordDialog(QDialog):
                           "recordings.")
 
     def rate_choice(self):
-        """The sample-rate choice of the form: None (all) or a dict for recorder.start(rates=...);
-        ValueError when "Only these" has no rate ticked."""
-        mode = self.rate_mode.currentData()
-        if mode == "all":
+        """The sample-rate choice of the form: None (original rates) or {"mode": "custom", "rate":
+        sps} for recorder.start(rates=...)."""
+        if self.rate_mode.currentData() != "custom":
             return None
-        if mode in ("high", "low"):
-            return {"mode": mode, "limit": float(self.rate_limit.value())}
-        rates = [r for r, box in self.rate_boxes.items() if box.isChecked()]
-        if not rates:
-            raise ValueError("Tick at least one sample rate, or choose \"All sample rates\".")
-        return {"mode": "only", "rates": rates}
+        return {"mode": "custom", "rate": float(self.rate_value.value())}
+
+    def slower_channels(self):
+        """[(sid, rate)] of the recording's channels slower than the custom rate (they cannot be
+        recorded at it): every channel with "All channels", the ticked ones otherwise."""
+        rates = self.rate_choice()
+        if rates is None:
+            return []
+        sids = self.ticked() if self.chosen_radio.isChecked() else \
+            [self.channel_list.item(i).data(ID_ROLE) for i in range(self.channel_list.count())]
+        out = [(sid, self._rates[sid]) for sid in sids
+               if self._rates.get(sid) and self._rates[sid] < rates["rate"] * (1 - 1e-6)]
+        return sorted(out, key=lambda x: (x[1], x[0]))
+
+    def untick_slower(self):
+        """Record only the ticked channels, without those slower than the custom rate."""
+        slow = {sid for sid, _r in self.slower_channels()}
+        if not slow:
+            return 0
+        if not self.chosen_radio.isChecked():
+            for i in range(self.channel_list.count()):
+                self.channel_list.item(i).setCheckState(Qt.Checked)
+            self.chosen_radio.setChecked(True)
+        for i in range(self.channel_list.count()):
+            item = self.channel_list.item(i)
+            if item.data(ID_ROLE) in slow:
+                item.setCheckState(Qt.Unchecked)
+        self._update_count()
+        return len(slow)
 
     def _show_rate_fields(self):
-        mode = self.rate_mode.currentData()
-        self.rate_limit.setVisible(mode in ("high", "low"))
-        for box in self.rate_boxes.values():
-            box.setVisible(mode == "only")
+        self.rate_value.setVisible(self.rate_mode.currentData() == "custom")
 
     def _rates_changed(self):
-        """The rate choice changed: shown in the note; with "Only the channels ticked below" the
-        channels of those rates are ticked (and the others unticked)."""
         self._show_rate_fields()
-        if self.chosen_radio.isChecked():
-            try:
-                rates = self.rate_choice()
-            except ValueError:
-                rates = {"mode": "only", "rates": []}
-            for i in range(self.channel_list.count()):
-                item = self.channel_list.item(i)
-                rate = self._rates.get(item.data(ID_ROLE))
-                on = rate is not None and rate_wanted(rates, rate)
-                item.setCheckState(Qt.Checked if on else Qt.Unchecked)
         self._update_count()
 
     def _update_channel_list(self):
@@ -458,20 +475,31 @@ class RecordDialog(QDialog):
     def _update_count(self):
         n, total = len(self.ticked()), self.channel_list.count()
         self.count.setText(f"{n} of {total} ticked")
-        note = ("Each channel is recorded at the rate its instrument sends (nothing is resampled; the rates are set "
-                "in the instrument).")
-        try:
-            rates = self.rate_choice()
-        except ValueError as e:
-            self.rate_note.setText(f"{e} {note}")
-            return
-        if self.all_radio.isChecked():
-            k = sum(1 for sid in (self.channel_list.item(i).data(ID_ROLE) for i in range(total))
-                    if self._rates.get(sid) is not None and rate_wanted(rates, self._rates[sid]))
-            what = "every channel" if rates is None else f"the channels of {rates_text(rates)}"
-            self.rate_note.setText(f"Records {what}: {k} now, and new ones as they appear. {note}")
+        rates = self.rate_choice()
+        slow = self.slower_channels()
+        if rates is None:
+            self.rate_note.setText("Every channel is recorded exactly as its instrument sends it (its own sample rate, "
+                                   "byte for byte).")
         else:
-            self.rate_note.setText("Choosing sample rates here ticks the channels of those rates in the list. " + note)
+            r = rates["rate"]
+            folder = custom_folder(self.folder.text().strip() or "<folder>", r)
+            self.rate_note.setText(f"Channels faster than {r:g} sps are low-pass filtered (no aliasing) and resampled to "
+                                   f"{r:g} sps; channels at {r:g} sps are recorded as they come. Files go to {folder}. "
+                                   "The original data stay in the live buffer and the disk buffer.")
+        if slow:
+            r = rates["rate"]
+            names = ", ".join(f"{sid} ({rate:g} sps)" for sid, rate in slow[:SLOW_LISTED])
+            more = f" and {len(slow) - SLOW_LISTED} more" if len(slow) > SLOW_LISTED else ""
+            low = min(rate for _sid, rate in slow)
+            self.rate_flag.setText(
+                f"{r:g} sps is above the rate the instrument sends for {len(slow)} channel{'s' if len(slow) != 1 else ''}: "
+                f"{names}{more}. A custom sample rate cannot be higher than the instrument's sample rate. Choose "
+                f"{low:g} sps or less, or untick these channels.")
+        self.rate_flag.setVisible(bool(slow))
+        self.untick_slow.setVisible(bool(slow))
+        self.start_button.setEnabled(not slow)
+        self.start_button.setToolTip("Lower the custom sample rate, or untick the channels named in red" if slow
+                                     else "")
 
     def _update_disk(self):
         folder = self.folder.text().strip()
@@ -497,18 +525,17 @@ class RecordDialog(QDialog):
             self._say("Choose a folder for the recording.", error=True)
             return None
         sids = None
-        rates = None
+        rates = self.rate_choice()
         if self.chosen_radio.isChecked():
             sids = self.ticked()
             if not sids:
                 self._say("Tick at least one channel, or choose \"All channels\".", error=True)
                 return None
-        else:
-            try:
-                rates = self.rate_choice()
-            except ValueError as e:
-                self._say(str(e), error=True)
-                return None
+        slow = self.slower_channels()
+        if slow:
+            self._say(f"{rates['rate']:g} sps is above the sample rate of {len(slow)} channel"
+                      f"{'s' if len(slow) != 1 else ''} (see the red note): lower it or untick them.", error=True)
+            return None
         name = self.name.text().strip()
         try:
             rid = self.engine.recorder.start(name, folder, sids=sids, file_minutes=self.minutes.currentData(),
@@ -516,7 +543,8 @@ class RecordDialog(QDialog):
         except (ValueError, OSError) as e:
             self._say(f"The recording could not start: {e}", error=True)
             return None
-        self._say(f"Recording '{name or rid}' started: {channels_text(sids, rates)} -> {folder}")
+        where = custom_folder(folder, rates["rate"]) if rates else folder
+        self._say(f"Recording '{name or rid}' started: {channels_text(sids, rates)} -> {where}")
         self.name.setText(time.strftime("Recording %Y-%m-%d %H:%M", time.gmtime()))
         self.refresh()
         self._select(rid)

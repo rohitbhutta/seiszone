@@ -96,13 +96,26 @@ rec = win.open_record_dialog()
 rec.resize(1000, 760)
 pump(0.6)
 shot(rec, "05_record.png")
+rec.rate_mode.setCurrentIndex(rec.rate_mode.findData("custom"))
+rec.rate_value.setValue(150)                       # above the 100 sps channel: the red note
+rec.splitter.setSizes([120, 640])
+pump(0.4)
+rec.new_area.verticalScrollBar().setValue(rec.new_area.verticalScrollBar().maximum())
+pump(0.3)
+shot(rec, "05b_record_custom.png")
+rec.rate_mode.setCurrentIndex(rec.rate_mode.findData("original"))
 
 exp = win.open_export_dialog()
 pump(0.6)
 shot(exp, "06_export.png")
 
 config.update_section("gcf_server", {"enabled": True, "clients": ["192.168.1.20:1567"]})  # one added by hand
-config.update_section("gcf_client", {"enabled": True, "servers": ["192.168.0.113:1567"]})   # one asked
+config.update_section("gcf_client", {"enabled": True})
+config.update_section("seedlink_in", {"enabled": True})
+config.update_section("seedlink_server", {"clients": ["192.168.1.30:18000"]})          # SeedLink to a computer
+win.refresh()
+pump(0.4)
+shot(win.sources, "11_sources.png")
 srv = win.open_data_server()
 srv.resize(820, 800)
 pump(0.6)
@@ -112,12 +125,13 @@ shot(srv, "07_data_server_seedlink.png")
 srv.tabs.setCurrentIndex(server_window.TAB_GCF)
 pump(0.4)
 shot(srv, "08_data_server_gcf.png")
-srv.rx_find.find(results=[{"ip": "192.168.1.103", "port": 15670, "name": "LAB-PC", "version": "2.6.0",
+srv.sl_find.find(results=[{"ip": "192.168.1.103", "port": 15670, "name": "LAB-PC", "version": "2.7.0",
                             "send": True, "receive": False, "send_port": 1567, "receive_port": 1567,
+                            "seedlink_in": False, "seedlink_port": 18000,
                             "stations": ["KA.KAND", "WB.KUM"], "channels": 12}])
-srv.tabs.setCurrentIndex(server_window.TAB_RECEIVE)
+srv.tabs.setCurrentIndex(server_window.TAB_SEEDLINK)
 pump(0.4)
-shot(srv, "08_data_server_receive.png")
+shot(srv, "08_data_server_seedlink_send.png")
 
 from seiszone import VERSION  # noqa: E402
 from seiszone.core.updater import Release  # noqa: E402

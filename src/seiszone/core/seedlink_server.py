@@ -30,6 +30,14 @@ and ObsPy send a bare CR). Everything runs in the engine's asyncio loop and neve
 packets are sent in batches with a yield in between, a client that takes no data for
 DRAIN_TIMEOUT is dropped, one that sends no command for IDLE_TIMEOUT while negotiating is
 closed, and TCP keep-alive notices peers that vanished while no data flows.
+
+Sending to a computer (2.7.0, core/seedlink_push.py): this PC connects to another SeismoVerse's
+SeedLink port and says "SVPUSH {...}". There, handle() gives such a connection to on_push (the
+engine): with its user's Yes it answers "SVOK" and reads the data on this very connection like a
+SeedLink client (HELLO, DATA, ...), while this PC serves it with handle(reader, writer, info) -
+the same streaming as for a client that connected by itself. So data are sent to a computer that
+did not ask, over one TCP connection that this PC opens (only the receiver's port must be
+reachable), and the receiver still asks again for what it missed after an outage.
 """
 
 import asyncio
@@ -242,6 +250,7 @@ class SeedLinkServer:
         self.control = []     # [text]: connects, requests, disconnects (the Data server window)
         self._cache = collections.OrderedDict()   # seq -> (Record, [packets]) for re-encoded records
         self._encode_failed = False
+        self.on_push = None   # async fn(reader, writer, line): another SeismoVerse sends its data here (engine)
 
     # ------------------------------------------------------------------ INFO / CAT
     def info_xml(self, level):
@@ -296,17 +305,26 @@ class SeedLinkServer:
         del self.control[:-CONTROL_LINES]
 
     # ------------------------------------------------------------------ connection
-    async def handle(self, reader, writer):
-        """asyncio.start_server callback: one SeedLink client, from HELLO to disconnect."""
-        info = {"peer": _peer_text(writer), "since": time.time(), "stations": "", "packets": 0}
+    async def handle(self, reader, writer, info=None):
+        """asyncio.start_server callback: one SeedLink client, from HELLO to disconnect. info:
+        given for a connection this PC opened to send its data (core/seedlink_push.py): its
+        counters are kept there, and the receiver negotiates like any SeedLink client."""
+        pushed = info is not None
+        if info is None:
+            info = {}
+        info.update({"peer": _peer_text(writer), "since": time.time(), "stations": "", "packets": 0,
+                     "push": pushed})
         self.clients += 1
         self.peers.append(info)
-        log.info("SeedLink server: client %s connected", info["peer"])
-        self._note(f"Client {info['peer']} connected")
+        who = "computer" if pushed else "client"
+        log.info("SeedLink server: %s %s connected", who, info["peer"])
+        self._note(f"Sending to {info['peer']} (added by hand)" if pushed else f"Client {info['peer']} connected")
         c = _Conn(reader, writer, info)
         _keepalive(writer)
         reason = "closed"
+        handed = False
         try:
+            first = True
             while True:
                 try:
                     line = await asyncio.wait_for(_read_cmd(reader), IDLE_TIMEOUT)
@@ -316,6 +334,23 @@ class SeedLinkServer:
                 if not line:
                     break
                 cmd = line.decode("ascii", "replace").strip()
+                if first and not pushed and cmd.upper().startswith("SVPUSH"):
+                    # another SeismoVerse sends its data here: not a client of this server
+                    if line.endswith(b"\r"):          # a CR LF line: its LF must not be read as an answer
+                        try:
+                            await asyncio.wait_for(reader.readexactly(1), 0.5)
+                        except (TimeoutError, asyncio.IncompleteReadError):
+                            pass
+                    handed = True
+                    self.clients -= 1
+                    self.peers.remove(info)
+                    if self.on_push is None:
+                        writer.write(b"SVNO off\r\n")
+                        await asyncio.wait_for(writer.drain(), DRAIN_TIMEOUT)
+                    else:
+                        await self.on_push(reader, writer, cmd)
+                    break
+                first = first and not cmd
                 if cmd and await self._command(c, cmd):
                     break
                 await asyncio.wait_for(writer.drain(), DRAIN_TIMEOUT)
@@ -324,15 +359,17 @@ class SeedLinkServer:
         except (ConnectionError, OSError, ValueError, asyncio.IncompleteReadError) as e:
             reason = str(e) or type(e).__name__
         except Exception:
-            log.exception("SeedLink server: client %s failed", info["peer"])
+            log.exception("SeedLink server: %s %s failed", who, info["peer"])
             reason = "internal error"
         finally:
-            self.clients -= 1
-            if info in self.peers:
-                self.peers.remove(info)
-            log.info("SeedLink server: client %s disconnected (%s, %d packets sent)",
-                     info["peer"], reason, info["packets"])
-            self._note(f"Client {info['peer']} disconnected ({reason}, {info['packets']} packets sent)")
+            if not handed:
+                self.clients -= 1
+                if info in self.peers:
+                    self.peers.remove(info)
+                log.info("SeedLink server: %s %s disconnected (%s, %d packets sent)",
+                         who, info["peer"], reason, info["packets"])
+                self._note(f"{who.capitalize()} {info['peer']} disconnected ({reason}, {info['packets']} packets sent)")
+                info["ended"] = reason
             try:
                 writer.close()
             except Exception:
@@ -538,7 +575,15 @@ class SeedLinkServer:
 
     def _send(self, c, reqs, pkts, base):
         out = []
+        skip = c.info.get("skip_ip")        # sending to a SeismoVerse: not what came from it
+        if skip:
+            own = (f"net:{skip}", f"slin:{skip}")
+            stats = self.hub.stats
         for seq, rec in pkts:
+            if skip:
+                src = (stats.get(rec.sid) or {}).get("source") or ""
+                if src in own or src.startswith(own[1] + "#"):
+                    continue
             pos = (seq - base) & MASK
             hit = False
             for r in reqs:

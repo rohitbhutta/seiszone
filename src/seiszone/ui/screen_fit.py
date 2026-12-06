@@ -3,15 +3,34 @@ taskbar), and never with its title bar above the top edge or off a side - the ti
 stay reachable so the window can be moved. Used for every window the main window opens
 (MainWindow._open) and by the Data server window itself.
 
+Rule (2.7.0, the user's: "every new window and menu must fit every screen resolution"): a
+window's content can always become smaller than the screen - long content scrolls
+(scroll_body: the content in a QScrollArea, the buttons below it, always visible) and long
+texts wrap - so fit_to_screen can really make it fit. tests/test_ui_shell.py checks every
+window at MIN_SCREEN (a 1024 x 768 screen at 125 % scaling with the taskbar, or a 1024 x 600
+netbook).
+
 On a small screen or with Windows display scaling (125 % on a 1920 x 1080 screen leaves 824
 points of height) a window centred over the main window could start above the top of the
 screen; its title bar was then out of reach."""
 
-from PySide6.QtCore import QRect, QTimer
+from PySide6.QtCore import QEvent, QObject, QRect, QTimer
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QDialog, QFrame, QMainWindow, QScrollArea
 
 MARGIN = 8               # points kept free around the window
 TITLE_GUESS = 32         # title bar + frame height before Windows has drawn the frame
+MIN_SCREEN = (800, 560)  # the smallest free screen area every window must fit (points)
+
+
+def scroll_body(widget):
+    """`widget` (a window's content, without its buttons) in a QScrollArea without a frame: the
+    window can then be as small as the screen, and the buttons below stay in view."""
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setWidget(widget)
+    return area
 
 
 def available_rect(w):
@@ -63,7 +82,40 @@ def keep_on_screen(w):
 
 def _later(w):
     try:
-        if w.isVisible():
+        if w.isVisible() and not w.isMaximized() and not w.isFullScreen():
             fit_to_screen(w)
     except RuntimeError:                 # closed (deleted) in the meantime
         pass
+
+
+class FitOnShow(QObject):
+    """Application event filter: every dialog and main window is kept on the screen when it is
+    shown (keep_on_screen) - also those opened from the viewers, the Sources panel and windows
+    added later, without each having to remember it."""
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Show and isinstance(obj, (QDialog, QMainWindow)):
+            try:
+                if obj.isWindow() and not obj.isMaximized() and not obj.isFullScreen():
+                    keep_on_screen(obj)
+            except RuntimeError:         # being deleted
+                pass
+        return False
+
+
+def install(app):
+    """Keep every window the application shows on the screen (once per application)."""
+    f = getattr(app, "_seismoverse_fit", None)
+    if f is None:
+        f = FitOnShow(app)
+        app.installEventFilter(f)
+        app._seismoverse_fit = f
+    return f
+
+
+def uninstall(app):
+    """Undo install() (tests that share one application)."""
+    f = getattr(app, "_seismoverse_fit", None)
+    if f is not None:
+        app.removeEventFilter(f)
+        app._seismoverse_fit = None

@@ -93,6 +93,17 @@ class FakeEngine:
     def reconnect(self, sid):
         self.calls.append(("reconnect", sid))
 
+    def set_listening(self, what, on):
+        self.calls.append(("set_listening", what, bool(on)))
+        section = {"gecko": "gecko", "gcf_in": "gcf_client", "seedlink_in": "seedlink_in",
+                   "seedlink_server": "seedlink_server"}[what]
+        self.config.update_section(section, {"enabled": bool(on)})
+
+    def remove_peer(self, kind, ip):
+        self.calls.append(("remove_peer", kind, ip))
+        self.removed = getattr(self, "removed", []) + [(kind, ip)]
+        return True
+
     def apply_settings(self):
         self.calls.append(("apply_settings",))
 
@@ -107,13 +118,16 @@ class FakeEngine:
                              "state": "receiving" if s.get("enabled", True) else "stopped", "detail": "",
                              "packets": 1234, "duplicates": 0, "bytes": 631808, "last_packet": now - 1,
                              "since": now - 3600}
+        g_on = bool((self.config.get("gecko") or {}).get("enabled", True))
         return {"sources": srcs,
-                "gecko": {"ports": [58772], "listening": [58772], "error": "",
+                "gecko": {"enabled": g_on, "ports": [58772], "listening": [58772] if g_on else [], "error": "",
                           "links": [{"peer": "10.10.100.254:50123", "serial": "0000A1B2", "station": "SS.SMR03",
                                      "sitename": "SMR03", "records": 4567, "bytes": 2338304, "since": now - 7200}]},
                 "server": self.seedlink_server_status(now),
                 "gcf_server": self.gcf_server_status(now),
                 "gcf_client": self.gcf_client_status(now),
+                "seedlink_push": self.push_status(now),
+                "seedlink_in": self.slin_status(now),
                 "find": {"enabled": True, "port": 15670, "listening": True, "error": ""},
                 "invites": [dict(x) for x in getattr(self, "invites", [])],
                 "started": self.started}
@@ -149,14 +163,36 @@ class FakeEngine:
         servers = [f"{ip}:{p}" for ip, p in client_list(s.get("servers"))]
         asked = [{"address": a, "state": "receiving", "blocks": 55, "last": now - 1, "answer": now - 5,
                   "since": now - 60} for a in servers] if on else []
+        gone = {ip for kind, ip in getattr(self, "removed", []) if kind == "gcf"}
         senders = [{"address": "192.168.0.199:1567", "ip": "192.168.0.199", "asked": False, "first": now - 600,
                     "last": now - 1, "sending": True, "blocks": 9876, "duplicates": 0, "skipped": 0,
                     "stations": {"KA.KAND": "KANGSABATI DOWN"}, "channels": 6, "software": "SeismoVerse 2.5.0",
-                    "source": "net:192.168.0.199"}] if on else []
+                    "source": "net:192.168.0.199"}] if on and "192.168.0.199" not in gone else []
         return {"enabled": on, "bind": "0.0.0.0", "port": s.get("port", 1567), "listening": on, "error": "",
                 "servers": servers, "shared": False, "blocks": 9876 if on else 0, "duplicates": 0,
                 "control": ["01-12-2026 21:16:23  Data from 192.168.0.199:1567"] if on else [],
                 "asked": asked, "senders": senders}
+
+    def push_status(self, now):
+        from seiszone.core.gcf_server import parse_client
+        out = []
+        for item in (self.config.get("seedlink_server") or {}).get("clients") or []:
+            ip, port = parse_client(item, default_port=18000)
+            out.append({"address": f"{ip}:{port}", "ip": ip, "port": port, "state": "sending",
+                        "detail": "to SeismoVerse on PC-3", "name": "PC-3", "sending": True, "since": now - 50,
+                        "packets": 555, "stations": "*", "connections": 1})
+        return out
+
+    def slin_status(self, now):
+        s = self.config.get("seedlink_in") or {}
+        on = bool(s.get("enabled"))
+        gone = {ip for kind, ip in getattr(self, "removed", []) if kind == "seedlink"}
+        senders = [{"ip": "192.168.0.150", "key": "192.168.0.150", "name": "PC-3", "connected": True, "ended": 0.0,
+                    "end_reason": "",
+                    "packets": 321, "last": now - 1, "stations": ["KA.KDT"], "channels": 3,
+                    "source": "slin:192.168.0.150", "state": "receiving"}] if on and "192.168.0.150" not in gone else []
+        return {"enabled": on, "blocked": sorted(gone), "port": 18000, "listening": on, "server_on": True,
+                "senders": senders}
 
     def gcf_server_status(self, now):
         from seiszone.core.gcf_server import client_list

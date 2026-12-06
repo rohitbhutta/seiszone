@@ -4,9 +4,17 @@
     address, kind, state with a colour dot, packets, age of the last packet; child rows per
     station with the packets the hub holds for it
   * "Gecko receiver :58772": the Kelunji Gecko recorders that connected IN to this PC
-  * "Receive :1567" (while Data server > Receive is on): the other computers - other SeismoVerse
-    PCs - whose data come in over GCF, one child row each
+  * "Receive GCF :1567": the other SeismoVerse PCs whose data come in over UDP, one child row each
+  * "Receive SeedLink :18000": the other SeismoVerse PCs that send over TCP (2.7.0), one child row each
   * "SeedLink server :18000": the programs reading data FROM SeisZone
+
+State (2.7.0, two colours only): a green dot and "Listening" while data arrive (within LIVE_AGE
+s, or three records' time for a slow channel); a red dot otherwise - "Stopped" when the user
+stopped it, "No data" (with the reason) when it is on but nothing comes. Listen / Stop (buttons
+above the tree, and the context menu) switch the selected source or port on and off
+(engine.set_enabled / set_listening); Remove (here and in the toolbar) removes a source, or a
+computer that sends to this PC (engine.remove_peer: its channels go, it is told, it takes this PC
+out of its list).
 
 refresh() (every second) only updates texts in place - rows are added or removed only when
 sources, stations or links come and go - so the selection, the expanded rows and the scroll
@@ -44,14 +52,48 @@ OFFER_TEXT = ("Your Gecko recorder is connected to the old Gecko SeedLink servic
 OFFER_STOP, OFFER_LATER = "Stop old service", "Not now"
 
 COLUMNS = ["Name", "Address", "Kind", "State", "Packets", "Last packet"]
+LISTENING, NO_DATA, STOPPED_TEXT = "Listening", "No data", "Stopped"
+LIVE_AGE = 120.0                    # s: data newer than this (or 3 records' time) count as arriving
+RECEIVING_STATE = "receiving"       # core/links.RECEIVING
+LISTEN_TIP = "Stopped: click Listen (above the list, or right-click) to receive again."
+STOP_TIP = "Stop (above the list, or right-click) stops receiving here; Listen starts it again."
+REMOVE_TIP = "Remove (toolbar, or right-click): its channels go, and it is told to stop sending here."
 C_NAME, C_ADDR, C_KIND, C_STATE, C_PACK, C_LAST = range(len(COLUMNS))
 KIND_TEXT = {"seedlink": "SeedLink", "gcf-udp": "GCF UDP", "gcf-tcp": "GCF TCP"}
 KEY_ROLE = Qt.UserRole + 1
 GECKO_KEY = ("gecko",)
 SERVER_KEY = ("server",)
 NET_KEY = ("net",)
+SLIN_KEY = ("slin",)
 NET_PREFIX = "net:"                 # hub source id of the data from another computer (core/gcf_receiver)
-ROW_ICONS = {"source": "source", "gecko": "gecko", "net": "server", "server": "server", "station": "channel"}
+SLIN_PREFIX = "slin:"               # ... sent over SeedLink (core/seedlink_push)
+ROW_ICONS = {"source": "source", "gecko": "gecko", "net": "server", "slin": "server", "server": "server",
+             "station": "channel"}
+PORT_OF = {"gecko": "gecko", "gecko-link": "gecko", "net": "gcf_in", "net-link": "gcf_in", "net-asked": "gcf_in",
+           "slin": "seedlink_in", "slin-link": "seedlink_in", "server": "seedlink_server",
+           "server-peer": "seedlink_server"}     # row kind -> what engine.set_listening switches
+PORT_NAME = {"gecko": "Gecko receiver", "gcf_in": "Receive GCF", "seedlink_in": "Receive SeedLink",
+             "seedlink_server": "SeedLink server"}
+
+
+def state_text(live, stopped, why=""):
+    """The State column: "Listening" (data arrive), "Stopped" (the user stopped it) or
+    "No data" with the reason."""
+    if stopped:
+        return STOPPED_TEXT
+    if live:
+        return LISTENING
+    return f"{NO_DATA} - {why}" if why else NO_DATA
+
+
+def _live(stats, now, last=None):
+    """True when one of these channels has data newer than LIVE_AGE s (or three of its records'
+    time, for a channel whose records hold minutes of data)."""
+    for s in stats:
+        t = s.get("last_arrival") or 0.0
+        if t and now - t < max(LIVE_AGE, 3.0 * float(s.get("span") or 0.0)):
+            return True
+    return bool(last) and now - float(last) < LIVE_AGE
 
 
 def _dot(color):
@@ -123,6 +165,7 @@ class PropertiesDialog(QDialog):
 
 class SourcesPanel(QWidget):
     sourceSelected = Signal(str)        # id of the selected source ("" when none)
+    selectionChanged = Signal()         # any row selected (the toolbar's Remove follows it)
     channelsRequested = Signal(list)    # SEED ids to open in a viewer window
 
     def __init__(self, engine, config, parent=None):
@@ -141,8 +184,20 @@ class SourcesPanel(QWidget):
         add = QPushButton(theme.icon("add"), "Add source")
         add.setToolTip("Add an instrument or SeedLink server by its IP address and port")
         add.clicked.connect(lambda: self.add_source())
+        self.listen_button = QPushButton(theme.icon("reconnect"), "Listen")
+        self.listen_button.setToolTip("Receive again on the selected source or port")
+        self.listen_button.clicked.connect(lambda _=False: self.listen_selected(True))
+        self.stop_button = QPushButton(theme.icon("stop"), "Stop")
+        self.stop_button.setToolTip("Stop receiving on the selected source or port (Listen starts it again)")
+        self.stop_button.clicked.connect(lambda _=False: self.listen_selected(False))
+        self.remove_button = QPushButton(theme.icon("remove"), "Remove")
+        self.remove_button.setToolTip("Remove the selected source, or the selected computer that sends to this PC")
+        self.remove_button.clicked.connect(lambda _=False: self.remove_selected())
+        for b in (self.listen_button, self.stop_button, self.remove_button):
+            b.setEnabled(False)
         self.summary = QLabel()
         self.summary.setStyleSheet(f"color: {theme.COLORS['muted']};")
+        self.summary.setMinimumWidth(10)
 
         self.tree = QTreeWidget()
         self.tree.setColumnCount(len(COLUMNS))
@@ -167,8 +222,11 @@ class SourcesPanel(QWidget):
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.addWidget(add)
+        top.addWidget(self.listen_button)
+        top.addWidget(self.stop_button)
+        top.addWidget(self.remove_button)
         top.addStretch(1)
-        top.addWidget(self.summary)
+        top.addWidget(self.summary, 0)
 
         # shown only while the old Gecko SeedLink service holds a port SeisZone needs
         self.old_service_bar = QWidget()
@@ -208,13 +266,14 @@ class SourcesPanel(QWidget):
         rows = [self._source_row(src, status.get("sources") or {}, stats, now) for src in self.config.sources()]
         n = len(rows)
         rows.append(self._gecko_row(gecko, stats, now))
-        net = status.get("gcf_client") or {}
-        if net.get("listening") or net.get("error") or net.get("senders"):
-            rows.append(self._net_row(net, stats, now))
+        rows.append(self._net_row(status.get("gcf_client") or {}, stats, now))
+        rows.append(self._slin_row(status.get("seedlink_in") or {}, now))
         rows.append(self._server_row(server, now))
         self._sync(self.tree.invisibleRootItem(), rows)
-        receiving = sum(1 for r in rows[:n] if str(r["texts"][C_STATE]).startswith("receiving"))
+        receiving = sum(1 for r in rows[:n] if r.get("live"))
         self.summary.setText(f"{receiving} of {n} source{'s' if n != 1 else ''} receiving")
+        self.summary.setToolTip(self.summary.text())
+        self._update_buttons()
         if GECKO_KEY in self._held and not self._offered and self._freeing is None and self._window_shown():
             self._offered = True        # asked once per run; the bar and the menu stay
             QTimer.singleShot(0, self.offer_stop_old_service)
@@ -246,21 +305,97 @@ class SourcesPanel(QWidget):
         dlg.open()
         return dlg
 
-    def remove_selected(self):
+    def selected_peer(self):
+        """("gcf" | "seedlink", ip) of the selected computer that sends to this PC, or None."""
+        key = self._key(self.tree.currentItem())
+        if key and key[0] in ("net-link", "net-asked"):
+            return "gcf", key[1]
+        if key and key[0] == "slin-link":
+            return "seedlink", key[1]          # "ip#id" of that SeismoVerse
+        return None
+
+    def can_remove(self):
+        return bool(self.selected_source_id() or self.selected_peer())
+
+    def remove_selected(self, confirm=True):
+        """Remove the selected source, or the selected computer that sends to this PC."""
+        peer = self.selected_peer()
+        if peer is not None:
+            return self.remove_peer(*peer, confirm=confirm)
         sid = self.selected_source_id()
         src = self.config.source(sid) if sid else None
         if not src:
             return False
-        ans = QMessageBox.question(
-            self, "Remove source",
-            f"Remove {self._label(src)}?\n\nSeismoVerse stops reading from it. Recordings already "
-            "written stay on disk.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if ans != QMessageBox.Yes:
-            return False
+        if confirm:
+            ans = QMessageBox.question(
+                self, "Remove source",
+                f"Remove {self._label(src)}?\n\nSeismoVerse stops reading from it. Recordings already "
+                "written stay on disk.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ans != QMessageBox.Yes:
+                return False
         self.engine.remove_source(sid)
         log.info("source removed: %s", self._label(src))
         self.refresh()
         return True
+
+    def remove_peer(self, kind, ip, confirm=True):
+        """Remove a computer that sends to this PC: its channels go, its data are not used, it is
+        told (and takes this PC out of its list)."""
+        n = len(self.channels_of(self.tree.currentItem()))
+        how = "GCF over UDP" if kind == "gcf" else "SeedLink over TCP"
+        if confirm:
+            ans = QMessageBox.question(
+                self, "Remove computer",
+                f"Remove {ip} ({how})?\n\nIts {n} channel{'s' if n != 1 else ''} leave the lists here, its data are "
+                "no longer used, and it is told to stop sending to this PC (it takes this PC out of its list). "
+                "Recordings already written stay on disk.\n\nTo get its data again, send from that PC again: "
+                "you are then asked here.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ans != QMessageBox.Yes:
+                return False
+        self.engine.remove_peer(kind, ip)
+        self.refresh()
+        return True
+
+    # ------------------------------------------------------------------------------------
+    # Listen / Stop
+    # ------------------------------------------------------------------------------------
+    def listen_target(self, item=None):
+        """What Listen / Stop act on for a row: ("source", sid, on) or ("port", what, on); on: it
+        receives now (is not stopped). None for a row they do not apply to."""
+        key = self._key(item if item is not None else self.tree.currentItem())
+        if not key:
+            return None
+        if key[0] in ("source", "station"):
+            src = self.config.source(key[1])
+            return ("source", key[1], bool(src.get("enabled", True))) if src else None
+        what = PORT_OF.get(key[0])
+        if what is None:
+            return None
+        section = {"gecko": "gecko", "gcf_in": "gcf_client", "seedlink_in": "seedlink_in",
+                   "seedlink_server": "seedlink_server"}[what]
+        default = what in ("gecko", "seedlink_server")
+        return "port", what, bool((self.config.get(section) or {}).get("enabled", default))
+
+    def listen_selected(self, on):
+        """Listen (on=True) or Stop the selected source or port. True when something changed."""
+        target = self.listen_target()
+        if target is None or target[2] == bool(on):
+            return False
+        kind, name, _now = target
+        if kind == "source":
+            self.engine.set_enabled(name, bool(on))
+        else:
+            self.engine.set_listening(name, bool(on))
+        log.info("%s %s", PORT_NAME.get(name, name) if kind == "port" else f"source {name}",
+                 "listening again" if on else "stopped")
+        self.refresh()
+        return True
+
+    def _update_buttons(self):
+        target = self.listen_target()
+        self.listen_button.setEnabled(bool(target) and not target[2])
+        self.stop_button.setEnabled(bool(target) and target[2])
+        self.remove_button.setEnabled(self.can_remove())
 
     def reconnect_selected(self):
         sid = self.selected_source_id()
@@ -284,118 +419,169 @@ class SourcesPanel(QWidget):
     def _source_row(self, src, link_status, stats, now):
         st = link_status.get(src["id"]) or {}
         enabled = src.get("enabled", True)
-        state = st.get("state") or ("stopped" if not enabled else "waiting")
-        if not enabled:
-            state = "disabled"
+        mine_all = [s for s in stats.values() if s.get("source") == src["id"]]
         children = []
         for net, sta, desc in source_stations(src):
-            mine = [s for s in stats.values() if s.get("source") == src["id"] and s["net"] == net and s["sta"] == sta]
+            mine = [s for s in mine_all if s["net"] == net and s["sta"] == sta]
             last = max((s.get("last_arrival") or 0 for s in mine), default=0)
-            children.append({"key": ("station", src["id"], f"{net}.{sta}"),
+            live = enabled and _live(mine, now)
+            children.append({"key": ("station", src["id"], f"{net}.{sta}"), "live": live, "stopped": not enabled,
                              "texts": [f"{net}.{sta}", desc or self.engine.hub.descriptions.get(f"{net}.{sta}", ""),
-                                       f"{len(mine)} ch", "", str(sum(s.get("packets", 0) for s in mine)),
-                                       fmt_age(last, now)],
+                                       f"{len(mine)} ch", state_text(live, not enabled),
+                                       str(sum(s.get("packets", 0) for s in mine)), fmt_age(last, now)],
                              "tip": f"{net}.{sta} {desc}".strip() + f"\n{len(mine)} channel(s) received"})
-        tip = [self._label(src), f"Kind: {source_kind_text(src)}", f"State: {state}"]
+        link = st.get("state") or ("stopped" if not enabled else "waiting")
+        live = enabled and link == RECEIVING_STATE and _live(mine_all, now, st.get("last_packet"))
+        why = "" if live or not enabled else (st.get("detail") or link)
+        tip = [self._label(src), f"Kind: {source_kind_text(src)}", f"Link: {link}"]
         if st.get("detail"):
             tip.append(st["detail"])
         if st.get("since"):
             tip.append(f"Connected since {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(st['since']))} UTC")
         if st.get("duplicates"):
             tip.append(f"Duplicate packets dropped: {st['duplicates']}")
-        state_text = f"{state} - {st['detail']}" if enabled and st.get("detail") else state
-        return {"key": ("source", src["id"]), "state": state, "tip": "\n".join(tip),
+        tip.append(STOP_TIP if enabled else LISTEN_TIP)
+        return {"key": ("source", src["id"]), "live": live, "stopped": not enabled, "tip": "\n".join(tip),
                 "texts": [src.get("name") or src.get("host", ""), f"{src.get('host')}:{src.get('port')}",
-                          source_kind_text(src), state_text, str(st.get("packets", 0)),
+                          source_kind_text(src), state_text(live, not enabled, why), str(st.get("packets", 0)),
                           fmt_age(st.get("last_packet"), now)],
                 "children": children}
 
     def _gecko_row(self, g, stats, now):
         ports = ",".join(str(p) for p in g.get("ports") or []) or "-"
         links = g.get("links") or []
-        if GECKO_KEY in self._waiting:
-            state = WAITING_TEXT
-        elif g.get("error"):
-            state = f"error - {g['error']}"
-        elif g.get("listening"):
-            state = "listening"
-        else:
-            state = "off"
+        stopped = not g.get("enabled", True)
         children = []
         for link in links:
             serial = link.get("serial") or "?"
             mine = [s for s in stats.values() if s.get("source") == f"gecko:{serial}"]
             last = max((s.get("last_arrival") or 0 for s in mine), default=0)
-            children.append({"key": ("gecko-link", serial, link.get("peer", "")), "state": "receiving",
+            live = _live(mine, now)
+            children.append({"key": ("gecko-link", serial, link.get("peer", "")), "live": live,
                              "texts": [f"{serial}  {link.get('station', '')}", link.get("peer", ""),
-                                       "Kelunji Gecko", "receiving", str(link.get("records", 0)),
-                                       fmt_age(last, now)],
+                                       "Kelunji Gecko", state_text(live, False, "connected, no data yet"),
+                                       str(link.get("records", 0)), fmt_age(last, now)],
                              "tip": "\n".join(x for x in (
                                  f"Gecko {serial} - {link.get('sitename', '')}".rstrip(" -"),
                                  f"Station {link.get('station', '')}", f"From {link.get('peer', '')}",
                                  f"Connected {fmt_age(link.get('since'), now)}" if link.get("since") else "") if x)})
+        live = (not stopped and GECKO_KEY not in self._waiting and not g.get("error") and bool(g.get("listening"))
+                and any(c["live"] for c in children))
+        if GECKO_KEY in self._waiting:
+            why = WAITING_TEXT
+        elif g.get("error"):
+            why = g["error"]
+        elif not g.get("listening"):
+            why = "not listening"
+        else:
+            why = "no Gecko connected" if not links else ""
         tip = (f"Kelunji Gecko recorders connect by themselves to this PC on TCP port {ports}.\n"
-               f"Connected now: {len(links)}")
+               f"Connected now: {len(links)}\n" + (LISTEN_TIP if stopped else STOP_TIP))
         if GECKO_KEY in self._held:
             tip += ("\n\nThe old Gecko SeedLink service holds this port, so the Gecko connects to it and "
                     f"not to SeismoVerse. Right-click: {FREE_ACTION_TEXT}.")
-        return {"key": GECKO_KEY, "state": state, "fixed": True, "tip": tip,
-                "texts": [f"Gecko receiver :{ports}", "this PC", "Gecko in", state,
+        return {"key": GECKO_KEY, "live": live, "stopped": stopped, "fixed": True, "tip": tip,
+                "texts": [f"Gecko receiver :{ports}", "this PC", "Gecko in", state_text(live, stopped, why),
                           str(sum(x.get("records", 0) for x in links)), f"{len(links)} linked"],
                 "children": children}
 
     def _net_row(self, g, stats, now):
-        """Data from other computers (Data server > Receive), one child row per computer."""
-        if g.get("error"):
-            state = f"error - {g['error']}"
-        elif g.get("listening"):
-            state = "listening"
-        else:
-            state = "off"
+        """Receive GCF: the data other computers send to this PC over UDP, one child row per
+        computer (and per computer this PC asks that has sent nothing yet)."""
+        stopped = not g.get("enabled", False)
         children = []
         senders = g.get("senders") or []
         for x in senders:
             ip = x.get("ip", "")
-            sending = bool(x.get("sending"))
+            live = bool(x.get("sending")) and not stopped
             stations = ", ".join(sorted(x.get("stations") or {})) or "-"
-            children.append({"key": ("net-link", ip), "state": "receiving" if sending else "waiting",
+            children.append({"key": ("net-link", ip), "live": live, "stopped": stopped,
                              "texts": [f"{ip}  {stations}", x.get("address", ""), "GCF in",
-                                       "receiving" if sending else "silent", str(x.get("blocks", 0)),
+                                       state_text(live, stopped, "nothing for a minute"), str(x.get("blocks", 0)),
                                        fmt_age(x.get("last"), now)],
                              "tip": "\n".join(y for y in (
                                  f"{x.get('software') or 'Another computer'} at {x.get('address', '')}",
                                  f"Stations: {stations}", f"Channels: {x.get('channels', 0)}",
-                                 "Asked by this PC" if x.get("asked") else "Sends without being asked") if y)})
+                                 "Asked by this PC" if x.get("asked") else "Sends without being asked",
+                                 REMOVE_TIP) if y)})
+        have = {x.get("ip") for x in senders}
+        for a in g.get("asked") or []:
+            ip = str(a.get("address", "")).rsplit(":", 1)[0]
+            if ip in have:
+                continue
+            children.append({"key": ("net-asked", ip), "live": False, "stopped": stopped,
+                             "texts": [f"{ip}  {a.get('name') or ''}".strip(), a.get("address", ""), "GCF in (asked)",
+                                       state_text(False, stopped, a.get("state") or "asked"), str(a.get("blocks", 0)),
+                                       fmt_age(a.get("last"), now)],
+                             "tip": f"This PC asks {a.get('address', '')} for its data.\n{REMOVE_TIP}"})
         k = sum(1 for x in senders if x.get("sending"))
-        tip = (f"Other computers send their data to this PC on UDP port {g.get('port')} (Data server > Receive).\n"
-               f"Sending now: {k}")
-        return {"key": NET_KEY, "state": state, "fixed": True, "tip": tip,
-                "texts": [f"Receive :{g.get('port', '-')}", "this PC", "GCF in", state,
+        live = not stopped and k > 0
+        why = g.get("error") or ("" if live else "no computer sends now")
+        tip = (f"Other SeismoVerse PCs send their data to this PC on UDP port {g.get('port')} (their Data server > "
+               f"Send - GCF over UDP).\nSending now: {k}\n" + (LISTEN_TIP if stopped else STOP_TIP))
+        return {"key": NET_KEY, "live": live, "stopped": stopped, "fixed": True, "tip": tip,
+                "texts": [f"Receive GCF :{g.get('port', '-')}", "this PC", "GCF in", state_text(live, stopped, why),
                           str(int(g.get("blocks") or 0)), f"{k} sending"],
                 "children": children}
 
-    def _server_row(self, s, now):
-        if SERVER_KEY in self._waiting:
-            state = WAITING_TEXT
-        elif s.get("error"):
-            state = f"error - {s['error']}"
-        elif s.get("listening"):
-            state = "listening"
+    def _slin_row(self, g, now):
+        """Receive SeedLink: the data other SeismoVerse PCs send to this PC over TCP (they connect
+        to its SeedLink port), one child row per computer."""
+        stopped = not g.get("enabled", False)
+        children = []
+        senders = g.get("senders") or []
+        for x in senders:
+            ip = x.get("ip", "")
+            live = (not stopped and bool(x.get("connected")) and x.get("last")
+                    and now - float(x["last"]) < LIVE_AGE)
+            stations = ", ".join(x.get("stations") or []) or "-"
+            why = "connected, no data yet" if x.get("connected") else f"disconnected ({x.get('end_reason') or 'closed'})"
+            children.append({"key": ("slin-link", x.get("key") or ip), "live": bool(live), "stopped": stopped,
+                             "texts": [f"{ip}  {stations}", x.get("name") or ip, "SeedLink in",
+                                       state_text(bool(live), stopped, why), str(x.get("packets", 0)),
+                                       fmt_age(x.get("last"), now)],
+                             "tip": "\n".join(y for y in (
+                                 f"SeismoVerse on {x.get('name') or ip} ({ip}) sends over SeedLink (TCP)",
+                                 f"Stations: {stations}", f"Channels: {x.get('channels', 0)}", REMOVE_TIP) if y)})
+        k = sum(1 for c in children if c["live"])
+        live = not stopped and k > 0
+        if not g.get("server_on"):
+            why = "the SeedLink server is stopped - nothing can arrive"
         else:
-            state = "off"
+            why = "" if live else "no computer sends now"
+        tip = (f"Other SeismoVerse PCs send their data to this PC over TCP, on its SeedLink port {g.get('port')} "
+               "(their Data server > Send - SeedLink over TCP). The first time, you are asked.\n"
+               f"Sending now: {k}\n" + (LISTEN_TIP if stopped else STOP_TIP))
+        return {"key": SLIN_KEY, "live": live, "stopped": stopped, "fixed": True, "tip": tip,
+                "texts": [f"Receive SeedLink :{g.get('port', '-')}", "this PC", "SeedLink in",
+                          state_text(live, stopped, why), str(sum(int(x.get("packets") or 0) for x in senders)),
+                          f"{k} sending"],
+                "children": children}
+
+    def _server_row(self, s, now):
+        stopped = not s.get("enabled", True)
         peers = s.get("peers") or []
-        children = [{"key": ("server-peer", p.get("peer", str(i))), "state": "receiving",
-                     "texts": [str(p.get("peer", "")), str(p.get("stations", "")), "client", "connected",
+        children = [{"key": ("server-peer", p.get("peer", str(i))), "live": True,
+                     "texts": [str(p.get("peer", "")), str(p.get("stations", "")), "client", "Connected",
                                str(p.get("packets", 0)), fmt_age(p.get("since"), now).replace(" ago", "")],
                      "tip": f"{p.get('peer', '')} reads {p.get('stations', '')}"}
                     for i, p in enumerate(peers)]
         k = int(s.get("clients") or len(peers))
-        tip = f"Other programs read every channel from SeismoVerse here (SeedLink, port {s.get('port')})."
+        live = (not stopped and bool(s.get("listening")) and not s.get("error") and SERVER_KEY not in self._waiting
+                and k > 0)
+        if SERVER_KEY in self._waiting:
+            why = WAITING_TEXT
+        elif s.get("error"):
+            why = s["error"]
+        else:
+            why = "" if live else "no program reads now"
+        tip = (f"Other programs read every channel from SeismoVerse here (SeedLink, port {s.get('port')}); other "
+               "SeismoVerse PCs also send here (Receive SeedLink).\n" + (LISTEN_TIP if stopped else STOP_TIP))
         if SERVER_KEY in self._held:
             tip += (f"\n\nThe old Gecko SeedLink service holds this port. Right-click: {FREE_ACTION_TEXT}.")
-        return {"key": SERVER_KEY, "state": state, "fixed": True, "tip": tip,
+        return {"key": SERVER_KEY, "live": live, "stopped": stopped, "fixed": True, "tip": tip,
                 "texts": [f"SeedLink server :{s.get('port', '-')}", s.get("bind", "this PC") or "this PC",
-                          "SeedLink out", state, str(sum(p.get("packets", 0) for p in peers)),
+                          "SeedLink out", state_text(live, stopped, why), str(sum(p.get("packets", 0) for p in peers)),
                           f"{k} client{'s' if k != 1 else ''}"],
                 "children": children}
 
@@ -407,7 +593,7 @@ class SourcesPanel(QWidget):
         return item.data(0, KEY_ROLE) if item is not None else None
 
     def _icon(self, state):
-        color = theme.state_color(state)
+        color = theme.COLORS["ok"] if state == LISTENING else theme.COLORS["danger"]
         if color not in self._dots:
             self._dots[color] = _dot(color)
         return self._dots[color]
@@ -440,9 +626,10 @@ class SourcesPanel(QWidget):
                 if item.text(col) != text:
                     item.setText(col, text)
             item.setToolTip(C_NAME, row.get("tip", ""))
-            item.setToolTip(C_STATE, row["texts"][C_STATE])
-            if "state" in row:
-                item.setIcon(C_STATE, self._icon(row["state"]))
+            item.setToolTip(C_STATE, row["texts"][C_STATE] + ("\n\n" + row["tip"] if row.get("tip") else ""))
+            if "live" in row:
+                item.setIcon(C_STATE, self._icon(LISTENING if row["live"] else NO_DATA))
+                item.setForeground(C_STATE, QColor(theme.COLORS["ok" if row["live"] else "danger"]))
             icon = ROW_ICONS.get(row["key"][0])
             if icon:
                 item.setIcon(C_NAME, theme.icon(icon))
@@ -462,6 +649,8 @@ class SourcesPanel(QWidget):
         if sid != self._last_selected:
             self._last_selected = sid
             self.sourceSelected.emit(sid)
+        self._update_buttons()
+        self.selectionChanged.emit()
 
     # ------------------------------------------------------------------------------------
     # context menu and actions
@@ -482,10 +671,14 @@ class SourcesPanel(QWidget):
             match = [s for s in stats.values() if s.get("source") == f"gecko:{key[1]}"]
         elif key == GECKO_KEY:
             match = [s for s in stats.values() if str(s.get("source", "")).startswith("gecko:")]
-        elif key[0] == "net-link":
+        elif key[0] in ("net-link", "net-asked"):
             match = [s for s in stats.values() if s.get("source") == f"{NET_PREFIX}{key[1]}"]
         elif key == NET_KEY:
             match = [s for s in stats.values() if str(s.get("source", "")).startswith(NET_PREFIX)]
+        elif key[0] == "slin-link":
+            match = [s for s in stats.values() if s.get("source") == f"{SLIN_PREFIX}{key[1]}"]
+        elif key == SLIN_KEY:
+            match = [s for s in stats.values() if str(s.get("source", "")).startswith(SLIN_PREFIX)]
         else:
             match = []
         return sorted(s["sid"] for s in match)
@@ -502,17 +695,23 @@ class SourcesPanel(QWidget):
         sids = self.channels_of(item)
         act = m.addAction(theme.icon("channel"), f"Open in a viewer ({len(sids)} channels)", lambda: self._request_channels(item))
         act.setEnabled(bool(sids))
-        if key and key[0] in ("source", "station"):
+        if key:
             self.tree.setCurrentItem(item)
+        target = self.listen_target(item)
+        if target is not None:
+            m.addSeparator()
+            m.addAction(theme.icon("reconnect"), "Listen", lambda: self.listen_selected(True)).setEnabled(not target[2])
+            m.addAction(theme.icon("stop"), "Stop", lambda: self.listen_selected(False)).setEnabled(target[2])
+        if key and key[0] in ("source", "station"):
             src = self.config.source(key[1]) or {}
             enabled = src.get("enabled", True)
-            m.addSeparator()
             m.addAction(theme.icon("reconnect"), "Reconnect", self.reconnect_selected).setEnabled(enabled)
-            m.addAction("Disable" if enabled else "Enable", lambda: self.set_enabled_selected(not enabled))
             m.addAction(theme.icon("remove"), "Remove...", self.remove_selected)
             m.addSeparator()
             m.addAction("Properties...", lambda: self.show_properties(key[1]))
-        elif key in (GECKO_KEY, SERVER_KEY, NET_KEY) or (key and key[0] in ("gecko-link", "server-peer", "net-link")):
+        elif key and key[0] in PORT_OF:
+            if key[0] in ("net-link", "net-asked", "slin-link"):
+                m.addAction(theme.icon("remove"), "Remove...", self.remove_selected)
             if key in self._held:
                 m.addSeparator()
                 m.addAction(FREE_ACTION_TEXT, self.free_ports).setEnabled(self._freeing is None)
@@ -620,8 +819,10 @@ class SourcesPanel(QWidget):
             return f"Source {src.get('name') or src.get('host', '')}", data
         if key and key[0] in ("gecko", "gecko-link"):
             return "Gecko receiver", status.get("gecko") or {}
-        if key and key[0] in ("net", "net-link"):
-            return "Data from other computers", status.get("gcf_client") or {}
+        if key and key[0] in ("net", "net-link", "net-asked"):
+            return "Data from other computers (GCF)", status.get("gcf_client") or {}
+        if key and key[0] in ("slin", "slin-link"):
+            return "Data from other computers (SeedLink)", status.get("seedlink_in") or {}
         return "SeedLink server", status.get("server") or {}
 
     def show_properties(self, sid=None, key=None):

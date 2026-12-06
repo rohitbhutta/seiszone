@@ -140,10 +140,21 @@ connects to it instead; see **Gecko recorder does not appear / port in use** in 
 ## 5. The main window
 
 * **Toolbar**: Add source, Remove, Reconnect, Open viewer, Record, Export, Settings, About.
-* **Sources** (left): your instruments and servers with a coloured dot:
-  green = receiving data, amber = connecting or waiting for data, red = error,
-  grey = stopped or switched off. Also listed: the **Gecko receiver** (Geckos connected to this
-  PC) and the **SeedLink server** (programs reading data from SeismoVerse).
+* **Sources** (left): your instruments and servers, the **Gecko receiver** (Geckos connected to
+  this PC), **Receive GCF :1567** and **Receive SeedLink :18000** (other SeismoVerse PCs that send
+  their data here, one row each) and the **SeedLink server** (programs reading data from
+  SeismoVerse). The State column has two colours only:
+  * a **green** dot and **Listening**: data arrive (within the last 2 minutes);
+  * a **red** dot otherwise: **Stopped** (you stopped it) or **No data** with the reason (for
+    example "No data - connecting", "No data - no Gecko connected", "No data - port 58772 is used
+    by another program").
+* **Listen / Stop / Remove** (buttons above the Sources list, also on the right-click menu):
+  **Stop** stops receiving on the selected instrument or port (Gecko receiver, Receive GCF,
+  Receive SeedLink, SeedLink server); **Listen** starts it again; both are saved. An instrument
+  that sends both GCF and SeedLink is received both ways until you stop one. **Remove** (here or
+  in the toolbar) removes the selected instrument, or the selected computer that sends to this PC:
+  its channels leave the lists, its data are no longer used, and it is told to stop sending (it
+  takes this PC out of its list).
 * **Channels** (centre): one row per channel (section 6). Tick channels and click **Open viewer** in
   the toolbar to see them live in a viewer window of their own (section 7).
 * **Log** (bottom): what SeismoVerse is doing, also errors and warnings.
@@ -374,14 +385,15 @@ Start a recording:
 2. Folder: where the files go. Default: `Documents\SeismoVerse\Recordings`.
 3. Channels: **all channels** (also channels that appear later, e.g. a Gecko that connects
    tomorrow), or a list you choose. The list shows each channel's sample rate.
-4. **Sample rates** (like the earlier viewer's "Auto Record - High / Low Sample Rates"):
-   **All sample rates**; **High sample rates: from N sps** (default 20: 20 sps and more, e.g. the
-   200 sps channels); **Low sample rates: below N sps** (e.g. the 5 sps channels); or **Only these
-   sample rates** with one box per rate SeismoVerse has now (e.g. 200 sps, 100 sps, 5 sps). With
-   "All channels" the recording keeps this choice, also for channels that appear later; with "Only
-   the channels ticked below" the choice ticks the channels of those rates. Nothing is resampled:
-   every channel is recorded at the rate its instrument sends (the rates are set in the
-   instrument, as on the earlier viewer).
+4. **Sample rate** (2.7.0): **Original sample rate** - every channel exactly as its instrument
+   sends it (byte for byte) - or **Custom sample rate** with the rate you type (for example 20
+   sps). With a custom rate, channels faster than it are low-pass filtered (so nothing aliases)
+   and resampled down to it; a channel at that rate is recorded as it comes. The files go to a
+   folder of their own, `<folder>\20 sps`, so they never mix with original files. **A custom
+   rate cannot be higher than the rate an instrument sends**: then a red note names those
+   channels (for example "CI.TEDT.9J.BNE (10 sps)") and **Start recording** stays off until you
+   lower the rate or untick them (**Untick them** does that for you). The live data, the disk
+   buffer and the viewers keep the original rates.
 5. File length: 15, 30 or 60 minutes. Files start on the clock (UTC), e.g. 10:00, 11:00.
 6. Files: one file per channel, or one file per station with all its channels.
 7. Click **Start recording**.
@@ -459,19 +471,19 @@ connected programs under **SeedLink server :18000**.
 ### The data server: this PC's data on another computer (UDP 1567 and TCP 18000)
 
 The **Data server** button (main window tool bar, also in the File menu) opens a window like the
-earlier viewer's Network Control ("My Server" and "My Client" pages). It has three tabs:
+earlier viewer's Network Control ("My Server" page). It has two tabs:
 
 * **Send - GCF over UDP**: this PC's data to other computers, port 1567, off until you switch it
   on (below) - like "My Server".
-* **Receive - GCF over UDP**: the data other SeismoVerse PCs send to this PC, port 1567, off until
-  you switch it on (below) - like "My Client".
-* **SeedLink over TCP**: port 18000, on by default. Every SeedLink program reads all of this PC's
-  data from it: SeismoVerse (**Add source**, this PC's IP:18000), SeisComP, Swarm, ObsPy. A SeedLink
-  client asks again for what it missed, so its data are backfilled after a network outage. The
-  tab shows whether the server runs, this PC's addresses, the connected programs (Client,
+* **Send - SeedLink over TCP**: port 18000, on by default. Every SeedLink program reads all of
+  this PC's data from it: SeismoVerse (**Add source**, this PC's IP:18000), SeisComP, Swarm, ObsPy.
+  2.7.0: **Send to a computer** here too - this PC connects to another SeismoVerse's SeedLink
+  port and sends everything over that connection (below). A SeedLink client asks again for what
+  it missed, so its data are backfilled after a network outage. The tab shows whether the server
+  runs, this PC's addresses, the computers this PC sends to, the programs connected (Client,
   Stations, Connected since, Packets sent) and what happened (Control). Tick or untick it, or
-  type another port, and press **Apply**. Listen on and Organization stay in Settings >
-  SeedLink server.
+  type another port, and press **Apply**. Listen on and Organization stay in Settings > SeedLink
+  server.
 * **Keep on disk** (SeedLink tab, default **2 days**): every packet is also written to
   `%LOCALAPPDATA%\SeismoVerse\ServerBuffer`, like the earlier viewer's "Server Buffer". A computer
   that reads this PC and was switched off for hours - even while SeismoVerse itself restarted -
@@ -481,41 +493,58 @@ earlier viewer's Network Control ("My Server" and "My Client" pages). It has thr
   never touched. "off (memory only)" keeps only the last 1-2 hours, in memory. Below 2 GB free
   disk space the buffer pauses until there is room again.
 
-**Two SeismoVerse PCs (2.5.0, easier in 2.6.0).** PC 1 has the instruments, PC 2 should show the
-same channels. Both PCs need SeismoVerse 2.6.0 or newer, on the same network (same Wi-Fi or
-router).
+Receiving is not a tab any more (2.7.0): the **Sources** panel shows **Receive GCF :1567** and
+**Receive SeedLink :18000** with **Listen / Stop**, and each computer that sends to this PC as a
+row of its own (**Remove** it there).
 
-1. On **PC 1**: Data server > **Send**: tick **Send all data to other computers on the network
-   (GCF over UDP)** and press **Apply**.
-2. Still on PC 1, Send tab: click **Find SeismoVerse PCs**. After about 2 seconds the list shows
-   every SeismoVerse PC on the network with its **address**, **computer name**, whether its Send /
-   Receive is on, and its stations. Select PC 2 and click **Send to this PC**.
-3. If PC 2's Receive is off, **PC 2 asks its user**: "SeismoVerse on PC-1 (192.168.1.102) wants to
-   send all its data to this PC. Receive it?" Click **Yes** on PC 2. (Or tick Data server >
-   Receive > **Receive data from other computers** on PC 2 yourself.)
-4. The other way round also works: on PC 2, Receive tab > **Find SeismoVerse PCs**, select PC 1,
-   **Ask this PC for its data** (PC 1's user is asked to switch Send on if it is off). Typing the
-   address by hand in **Send to a computer** / **Ask a computer for its data** works as before.
-4. Within seconds PC 2's Receive tab lists PC 1 under **Computers** (How, State **receiving**,
-   Stations with their site names, Channels, Blocks, Last data); the Sources panel has a row
-   **Receive :1567** with PC 1 under it, and the status bar shows **Receive :1567 - 1 computer**.
-   The channels keep their own names (KA.KAND.0J.HNZ on PC 1 is KA.KAND.0J.HNZ on PC 2): open them
-   in a viewer, record them, and PC 2's own servers send them on.
+**Two SeismoVerse PCs.** PC 1 has the instruments, PC 2 should show the same channels. Both PCs
+need SeismoVerse 2.7.0 or newer.
 
-PC 1's Clients list says for each computer added by hand what answers at that address:
+1. On **PC 1**: Data server > **Send - GCF over UDP** (or **Send - SeedLink over TCP**). For GCF,
+   tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**.
+2. Still on PC 1, same tab: click **Find SeismoVerse PCs**. After about 2 seconds the list shows
+   every SeismoVerse PC on the network with its **address**, **computer name**, whether it
+   receives, and its stations. Select PC 2 and click **Send to this PC**. A PC on another network
+   (VPN, another router) is not found this way: type its address in **Send to a computer**.
+3. If PC 2 does not receive yet, **PC 2 asks its user**: "SeismoVerse on PC-1 (192.168.1.102) wants
+   to send all its data to this PC. Receive it?" Click **Yes** on PC 2. (Or select **Receive GCF**
+   / **Receive SeedLink** in PC 2's Sources panel and click **Listen**.)
+4. Within seconds PC 2's Sources panel shows PC 1 under **Receive GCF :1567** (or **Receive
+   SeedLink :18000**) with a green **Listening**, and the status bar **Receive GCF :1567 - 1
+   computer**. The channels keep their own names (KA.KAND.0J.HNZ on PC 1 is KA.KAND.0J.HNZ on PC
+   2): open them in a viewer, record them, and PC 2's own servers send them on.
+
+**Ending the link - on either PC.** On PC 1, select PC 2 in the tab's list and click **Remove**:
+PC 2 is told and drops PC 1 and its channels at once. On PC 2, select PC 1 in the Sources panel
+and click **Remove** (panel or toolbar): its channels go, its data are no longer used, and PC 1
+takes PC 2 out of its list. To start again, send from PC 1 again; PC 2's user is asked (not within
+30 minutes of the removal).
+
+**GCF to one PC and SeedLink to another at the same time.** PC 1 can send GCF over UDP to PC 2
+and SeedLink over TCP to PC 3 at once: add PC 2 in the GCF tab and PC 3 in the SeedLink tab.
+
+**Why SeedLink "Send to a computer"?** PC 1 opens the TCP connection, so only PC 3's port 18000
+must be reachable from PC 1 - for example a central PC with a public address or a forwarded
+port, or a VPN. Over TCP nothing is lost, and after an outage PC 3 gets everything it missed
+(from PC 1's disk buffer). It needs SeismoVerse 2.7.0 or newer on PC 3; another SeedLink program
+cannot take data sent to it (the list then says "not SeismoVerse") - there, add PC 1 as a
+SeedLink source instead.
+
+PC 1's Clients list (GCF tab) says for each computer added by hand what answers at that address:
 **SeismoVerse on PC-2 - receives**, **SeismoVerse on PC-2 - its Receive is OFF**, **no SeismoVerse
-answers here** (wrong address, SeismoVerse not running there, or a firewall), or **this is the
-ROUTER - select it and click Remove**. Addresses that cannot be the other PC (this PC, its router
-such as 192.168.1.1, a network address) are refused with the reason. Every SeismoVerse answers
-"Find" on UDP port **15670** (also with Send and Receive off); the installer's firewall rule
+answers here** (wrong address, SeismoVerse not running there, or a firewall), **this is the
+ROUTER - select it and click Remove**, or **18000 is the SeedLink port** (a computer typed with
+port 18000 in the GCF tab: remove it and add it in the SeedLink tab). The SeedLink tab's list says
+**sending**, **waiting for its user's Yes**, **its user said No**, **no answer**, **not SeismoVerse**
+or **removed by the other PC**. Addresses that cannot be the other PC (this PC, its router such as
+192.168.1.1, a network address) are refused with the reason. Every SeismoVerse answers "Find" on
+UDP port **15670** (also when it neither sends nor receives); the installer's firewall rule
 already allows it.
 
-Good to know: both PCs may send and receive on the same port 1567 at once (one port does both,
-like the earlier viewer). A channel PC 2 already receives from its own instrument is not taken
-from the network (no data twice, nothing sent back and forth between two PCs). Data that arrive
-while Receive is off are noted in the Send tab's Control pane ("... sends data to this PC, but
-this PC does not receive"). Over GCF a lost datagram is not sent again: a PC that must catch up
-after an outage can read PC 1's SeedLink server instead (Add source, PC 1's IP:18000). The
+Good to know: both PCs may send and receive GCF on the same port 1567 at once (one port does
+both, like the earlier viewer). A channel PC 2 already receives from its own instrument is not
+taken from the network (no data twice, nothing sent back and forth between two PCs). Over GCF a
+lost datagram is not sent again: for a PC that must catch up after outages use SeedLink. The
 channels arrive in counts; physical units need the instrument's StationXML on PC 2 as well.
 
 GCF over UDP, step by step:
@@ -529,7 +558,7 @@ GCF over UDP, step by step:
      right-click > **Add UDP Server**, type **this PC's IP:1567** (the window shows this PC's IP
      addresses); right-click it > **GCFPING** (its Control pane shows **GCFACKN**), then
      **GCFSEND:B**;
-   * **SeismoVerse**: Data server > **Receive** (see "Two SeismoVerse PCs" above). Or **Add
+   * **SeismoVerse**: see "Two SeismoVerse PCs" above. Or **Add
      source**, type **this PC's IP:1567**: SeismoVerse sees that it is SeismoVerse and reads all its
      stations from its SeedLink server (port 18000) instead, and fetches data missed while the
      network was down. If that SeedLink server is off, it reads GCF (one station per source).
@@ -548,8 +577,8 @@ at once: **192.168.1.255** to every computer of the 192.168.1 network, **255.255
 every computer on this network. **Edit...** changes the address of the selected computer. To stop it, select it in Clients and
 click **Remove**; computers that asked by themselves cannot be removed this way (they stop when
 they stop asking). The other program must accept data it did not ask for; if it ignores it, add
-this PC as a server in that program instead. The SeedLink tab has no Add: SeedLink cannot send to
-a computer that did not ask.
+this PC as a server in that program instead. A SeismoVerse PC removed here is told, and drops
+this PC and its channels.
 
 Only one program on a PC can use a port. If the earlier viewer runs on this PC with port 1567,
 the window says "port 1567 is in use by another program": choose another port (for example
@@ -594,11 +623,24 @@ SeismoVerse starts again.
 * Look at PC 1's Data server > Send > Clients, column **Last request**: "this is the ROUTER" or
   "no SeismoVerse answers here" means the address is wrong. 192.168.1.1 (or x.x.x.1 / x.x.x.254)
   is usually the router, not a PC. Remove it, then click **Find SeismoVerse PCs** and **Send to
-  this PC** (or type the address PC 2 shows at the top of its Receive tab).
-* "its Receive is OFF": on PC 2 click **Yes** on the question, or tick Data server > Receive >
-  **Receive data from other computers**. PC 2's status bar then shows **Receive :1567**.
-* Find shows nothing: both PCs must run SeismoVerse 2.6.0 or newer on the same network. A Wi-Fi
-  with "client isolation" (guest networks) does not let PCs reach each other at all.
+  this PC** (or type PC 2's address: `ipconfig` on PC 2 shows it).
+* "its Receive is OFF": on PC 2 click **Yes** on the question, or select **Receive GCF** in PC 2's
+  Sources panel and click **Listen**. PC 2's status bar then shows **Receive GCF :1567**.
+* "18000 is the SeedLink port": the computer was typed with port 18000 in the GCF tab. Remove it
+  there and add it in the **Send - SeedLink over TCP** tab (or leave the port empty for GCF).
+* Find shows nothing: both PCs must run SeismoVerse 2.6.0 or newer (2.7.0 for SeedLink) on the
+  same network. A Wi-Fi with "client isolation" (guest networks) does not let PCs reach each
+  other at all.
+
+**A computer that was removed still shows on the other PC**
+
+* With 2.7.0 on both PCs, Remove on either PC ends the link on both (the other PC is told). A PC
+  with an older version keeps its row: remove it there too, or update it.
+
+**The Add source window does not fit the screen**
+
+* 2.7.0: every window fits the screen; a long list (for example a server with 33 stations)
+  scrolls inside the window, and the **Add** and **Cancel** buttons stay at the bottom.
 
 **A Fortimus (or other SeedLink server) shows no data (amber or red)**
 

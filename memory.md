@@ -31,6 +31,12 @@ Gecko add-on code was ported into it.
   one firewall rule). The user installs installers themselves (UAC) — build them, do not install.
 * The user wants: type only **IP + port** and the instrument connects.
 * Keep this memory.md complete and up to date at the end of every piece of work.
+* **HARD RULE (2026-12-07): every window, menu and dialog - new ones too - must fit every screen
+  resolution.** Long content scrolls (ui/screen_fit.scroll_body: content in a QScrollArea, the
+  buttons below it always visible), long texts wrap, and every shown window is moved/shrunk
+  into the screen (screen_fit.install in ui/app.py). tests/test_screen_fit.py checks every window
+  at MIN_SCREEN 800 x 560 points with its buttons in view - add each new window there.
+* Two-PC links are SeismoVerse <-> SeismoVerse only (never the earlier viewer as receiver).
 
 ## The real equipment (for field tests — read-only access only)
 
@@ -52,6 +58,29 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   rohitbhutta/seismoverse-releases, signed; checked end to end with the real GitHub). 2.2.0
   installed and running on this PC since 14:41; its daily update check works. Next update: raise the version, build,
   `python installer/publish.py --notes-file notes.md` (dry run first).
+
+* **2026-12-07 - 2.7.0 = the user's 7 points on 2.6.0 (screenshots), on local branch
+  release/data-server-2.4.0, NOT pushed:** (1) Recording "Sample rate": only Original / Custom;
+  custom = anti-alias filtered + resampled DOWN (core/resample.py, windowed sinc, grid k/rate)
+  into "<folder>/<N> sps"; a rate above a channel's own rate = red note naming the channels,
+  Start off, "Untick them". (2) Data server: Receive tab removed; SeedLink tab has Send to a
+  computer + Find (core/seedlink_push.py: this PC connects to the other SeismoVerse's SeedLink
+  port, says SVPUSH; with its user's Yes it answers SVOK and pulls over that connection; config
+  seedlink_server.clients, seedlink_in {enabled, blocked}). (3)/(6) Removing a link on either PC
+  ends it on both: SVBYE (peer_find; role sender/receiver, what gcf/seedlink) to the find port and
+  on the link; receiver drops the computer + its channels (hub.forget_source); sender takes the
+  receiver out of its list; a removed address is "blocked" (gcf_client/seedlink_in) and its
+  question kept away 30 min. Sources panel Remove (and toolbar Remove) for a computer that sends
+  here (engine.remove_peer). (4) Add source scrolled + every window fits the screen (hard rule
+  above). (5) Sources: green "Listening" only while data arrive (2 min / 3 records), red
+  "Stopped" / "No data - reason"; Listen / Stop / Remove buttons (engine.set_listening for gecko,
+  gcf_in, seedlink_in, seedlink_server; sources set_enabled). (7) GCF to PC 2 + SeedLink to PC 3 at
+  once (tested). Tests: test_links_both_ways (real engines on loopback), test_resample,
+  test_screen_fit, recorder custom rate, panel / dialog tests. 450 passed, 1 skipped. A code review
+  (subagent) found 5 real bugs, all fixed (see docs/history.md 2026-12-07); each SeismoVerse now has
+  an install id (State "install_id") so two PCs behind one address are two SeedLink links.
+  Installer build/dist/SeismoVerseSetup.exe 2.7.0, 69.1 MB, built 2026-12-07 03:31, SHA-256
+  55cd3c4d69299a4079edf390c036330310dfb24134e73a9b9cd6cb854247dfac. The user installs it on both PCs.
 
 * **2026-12-06 - 2.6.0 = two-PC link fixed + recording sample rates, on local branch
   release/data-server-2.4.0, NOT pushed; 420 passed, 1 skipped; setup SHA-256 a15d22f0...229b

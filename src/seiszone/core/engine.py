@@ -11,7 +11,20 @@
   * the GCF receiver (config["gcf_client"], off by default): data other computers - another
     SeismoVerse's GCF server - send to this PC, or that this PC asks them for; on the GCF
     server's socket when both use the same port (core/gcf_receiver.py),
+  * SeedLink sent to other SeismoVerse PCs (config["seedlink_server"]["clients"], 2.7.0): one
+    PushSender per computer opens a TCP connection to its SeedLink port and serves it there
+    (core/seedlink_push.py); and SeedLink another PC sends here (config["seedlink_in"]): a
+    connection that says "SVPUSH" on the SeedLink server's port becomes a PushedLink (source
+    "slin:<ip>") - with the user's Yes, like the GCF Receive,
+  * ending a link on either PC ends it on both (2.7.0): removing a computer from a Send list tells
+    it (SVBYE) and it drops this PC and its channels; removing a sending computer here
+    (remove_peer, Sources > Remove) drops its channels, keeps its data out and tells it, so it
+    takes this PC out of its list,
   * the DataHub, the RecordingManager (a hub listener) and the ResponseStore.
+
+Listen / Stop (set_listening, the Sources panel): the Gecko receiver, GCF Receive, SeedLink Receive
+and the SeedLink server are switched on and off one by one (saved); stopping a Receive also keeps
+the questions of the computers that sent here away for 30 minutes.
 
 The user interface calls the public methods from its own thread. They change config.json at
 once (the config is the truth) and then ask the loop to bring the running links in line with
@@ -37,6 +50,7 @@ import os
 import socket
 import threading
 import time
+import uuid
 
 from .. import VERSION
 from .. import config as cfg_mod
@@ -51,9 +65,10 @@ from .packet_store import PacketStore
 from .recorder import RecordingManager
 from .seedlink_client import SeedLinkClient
 from .gcf import SCREAM_VERSIONS
-from . import peer_find
+from . import peer_find, seedlink_push
+from .gcf_receiver import SOURCE_PREFIX as GCF_PREFIX
 from .gcf_receiver import GcfReceiver
-from .gcf_server import DEFAULT_PROTOCOL, GcfServer, client_list
+from .gcf_server import DEFAULT_PROTOCOL, GcfServer, client_list, parse_client
 from .seedlink_server import SeedLinkServer
 from .stationxml import ResponseStore
 
@@ -69,6 +84,9 @@ LISTEN_RETRY = 3.0        # s between new tries of a listener port that could no
 ADDR_IN_USE = {errno.EADDRINUSE, 10048}   # 10048 = WSAEADDRINUSE
 ADDR_DENIED = {errno.EACCES, 10013}       # 10013 = WSAEACCES (port excluded / reserved by Windows)
 SEQ_SAFETY_GAP = 100000   # server packet numbers skipped at start (numbered after the last save)
+SEEDLINK_PORT = 18000     # the usual SeedLink port (of a computer added to the SeedLink Send list)
+LISTEN_SECTIONS = {"gecko": "gecko", "gcf_in": "gcf_client", "seedlink_in": "seedlink_in",
+                   "seedlink_server": "seedlink_server"}     # set_listening: what -> config section
 STORE_FLUSH_EVERY = 5.0   # s between flushes of the disk buffer
 STORE_PURGE_EVERY = 600.0  # s between removals of what is older than the buffer keeps
 
@@ -178,6 +196,14 @@ class Engine:
         self._find_error = ""
         self._find_cfg = None         # (enabled, bind, port) it was opened with
         self.invites = []             # requests of other PCs to switch Receive / Send on, waiting for the user
+        self._pushers = {}            # (ip, port) -> PushSender: SeedLink sent to that computer
+        self._pushed = {}             # "ip#id" -> PushedLink: SeedLink that computer sends here
+        iid = self.state.get("install_id")
+        if not (isinstance(iid, str) and peer_find.clean_id(iid)):
+            iid = uuid.uuid4().hex[:12]
+            self.state.set("install_id", iid)
+        self.install_id = peer_find.clean_id(iid)   # tells this SeismoVerse apart behind a shared address
+        self._push_srv = None         # SeedLinkServer that serves the connections this PC opens
         self._declined = {}           # (ip, want) -> time the user said No
         self._invite_seq = 0
         self._last_status_log = 0.0
@@ -263,7 +289,9 @@ class Engine:
         folder of every recording there has been."""
         folders = [self.config.get("recording", "folder") or paths.recordings_dir()]
         try:
-            folders += [s.get("folder") for s in self.recorder.sessions() if s.get("folder")]
+            # not the recordings resampled to a custom rate: the viewers show the instruments' own rates
+            folders += [s.get("folder") for s in self.recorder.sessions()
+                        if s.get("folder") and (s.get("rates") or {}).get("mode") != "custom"]
         except Exception:
             pass
         if self.store is not None:   # the SeedLink server's disk buffer: every channel, days back
@@ -387,6 +415,7 @@ class Engine:
                 await self._open_gcf_server()
                 await self._open_receiver()
                 await self._open_finder()
+                await self._sync_pushes()
                 for src in self.config.sources():
                     self.hub.descriptions.update(station_descriptions(src))
                     if src.get("enabled", True):
@@ -411,6 +440,12 @@ class Engine:
         for r in running:
             r.stop.set()
         await self._wait_links(running)
+        pushers = list(self._pushers.values())
+        self._pushers.clear()
+        if pushers:
+            await asyncio.gather(*(ps.stop(bye=False) for ps in pushers), return_exceptions=True)
+        for link in list(self._pushed.values()):
+            link.stop_event.set()
         await self._close_gecko(list(self._gecko_servers))
         await self._close_server()
         self._close_finder()
@@ -502,6 +537,53 @@ class Engine:
         self.call_soon(r.link.kick.set)
         return True
 
+    def set_listening(self, what, on):
+        """Listen / Stop of the Sources panel: what = "gecko", "gcf_in", "seedlink_in" or
+        "seedlink_server"; saved and applied. Stopping a Receive keeps the questions of the
+        computers that send here away for peer_find.DECLINE_KEEP s (the user just said no)."""
+        section = LISTEN_SECTIONS[what]
+        on = bool(on)
+        if not on and what in ("gcf_in", "seedlink_in"):
+            now, want = time.time(), "receive" if what == "gcf_in" else "seedlink"
+            rx = self.receiver
+            keys = (list(rx.senders) if rx is not None else []) if what == "gcf_in" else list(self._pushed)
+            for key in keys:
+                self._declined[(key, want)] = now
+            self.invites = [x for x in self.invites if x["want"] != want]
+        self.config.update_section(section, {"enabled": on})
+        log.info("%s %s by the user", {"gecko": "Gecko receiver", "gcf_in": "Receive GCF",
+                                       "seedlink_in": "Receive SeedLink", "seedlink_server": "SeedLink server"}[what],
+                 "switched on" if on else "stopped")
+        return self.apply_settings()
+
+    def remove_peer(self, kind, ip):
+        """This PC's user removes a computer that sends data here (Sources > Remove): kind "gcf"
+        or "seedlink". Its channels leave the lists, its data are no longer used (config
+        "blocked"), it is told (SVBYE: it takes this PC out of its list) and its "Send to this PC"
+        is not shown as a question for 30 minutes. Later, its user's Send to this PC asks this PC's
+        user again; Yes takes it back."""
+        ip = str(ip)
+        now = time.time()
+        if kind == "gcf":
+            r = self.config.get("gcf_client") or {}
+            servers = [x for x in r.get("servers") or [] if str(x).rsplit(":", 1)[0].strip() != ip]
+            self.config.update_section("gcf_client", {"blocked": sorted(set(r.get("blocked") or []) | {ip}),
+                                                      "servers": servers})
+            self._declined[(ip, "receive")] = now
+        elif kind == "seedlink":           # ip: "ip#id" (one SeismoVerse) or an address (all there)
+            s = self.config.get("seedlink_in") or {}
+            self.config.update_section("seedlink_in", {"blocked": sorted(set(s.get("blocked") or []) | {ip})})
+            self._declined[(ip, "seedlink")] = now
+            for key in self._slin_keys(ip):
+                self._declined[(key, "seedlink")] = now
+        else:
+            raise ValueError(f"unknown kind {kind!r}")
+        self.invites = [x for x in self.invites if x["ip"] != ip and x.get("key") != ip]
+        log.info("%s data from %s removed by the user", "GCF" if kind == "gcf" else "SeedLink", ip)
+        self.call_soon(self._removed_here, kind, ip)
+        self.apply_settings()
+        return True
+
     def apply_settings(self):
         """Re-read the settings and restart only what changed: Gecko listeners, SeedLink server,
         live buffer length, Gecko rename table, recording folder. Returns a concurrent Future
@@ -540,6 +622,8 @@ class Engine:
                        "buffer": self._store_status()},
             "gcf_server": self._gcf_server_status(),
             "gcf_client": self._receiver_status(),
+            "seedlink_push": self._push_status(),
+            "seedlink_in": self._slin_status(),
             "find": {"enabled": (self._find_cfg or self._find_settings())[0], "port": self._find_port,
                      "listening": self.finder is not None, "error": self._find_error},
             "invites": [dict(x) for x in list(self.invites)],
@@ -657,6 +741,7 @@ class Engine:
                            seedlink_port=self._sl_port if self._sl_server is not None else None,
                            gcf_names=self._gcf_names(), protocol=protocol)
         server.about = self._about
+        server.on_bye = self._on_bye
         self._set_find_port(server)
         try:
             self._gs_port = await server.open(bind, port)
@@ -734,7 +819,7 @@ class Engine:
             if not enabled:
                 self._find_error = ""
             return
-        finder = peer_find.PeerListener(self._about, self._invited)
+        finder = peer_find.PeerListener(self._about, self._invited, self._on_bye)
         try:
             self._find_port = await finder.open(bind, port)
         except OSError as e:
@@ -759,19 +844,26 @@ class Engine:
         this PC's data) on. Kept for the user's answer (answer_invite); a request already on, a
         repeat, or one the user declined lately is not shown again."""
         want, ip, now = info["want"], addr[0], time.time()
-        on = self.receiver is not None if want == "receive" else self.gcf_server is not None
-        if on or now - self._declined.get((ip, want), 0.0) < peer_find.DECLINE_KEEP:
+        key = info.get("key") or ip
+        if want == "receive":
+            on = self.receiver is not None and ip not in self._gcf_blocked()
+        elif want == "send":
+            on = self.gcf_server is not None
+        else:                       # "seedlink": it sends its data here over TCP
+            enabled, blocked = self._slin_settings()
+            on = enabled and ip not in blocked and key not in blocked
+        if on or now - self._declined.get((key, want), 0.0) < peer_find.DECLINE_KEEP:
             return
-        if any(x["ip"] == ip and x["want"] == want for x in self.invites):
+        if any(x.get("key", x["ip"]) == key and x["want"] == want for x in self.invites):
             return
         self._invite_seq += 1
-        self.invites.append({"id": self._invite_seq, "ip": ip, "want": want,
+        self.invites.append({"id": self._invite_seq, "ip": ip, "key": key, "want": want,
                              "name": peer_find.clean_name(info.get("name")),
                              "version": peer_find.clean_name(info.get("version"))[:16], "port": int(info["port"]),
                              "time": now})
         del self.invites[:-5]
         log.info("SeismoVerse on %s (%s) asks this PC to switch its %s on", info.get("name") or ip, ip,
-                 "Receive" if want == "receive" else "Send")
+                 {"receive": "Receive", "send": "Send", "seedlink": "SeedLink Receive"}[want])
 
     def answer_invite(self, invite_id, yes):
         """The user's answer to a request of another PC. Yes: Receive (or Send) is switched on and
@@ -780,15 +872,27 @@ class Engine:
         if inv is None:
             return False
         self.invites = [x for x in self.invites if x["id"] != invite_id]
+        key = inv.get("key") or inv["ip"]
         if not yes:
-            self._declined[(inv["ip"], inv["want"])] = time.time()
+            self._declined[(key, inv["want"])] = time.time()
             log.info("the request of %s to switch %s on was declined", inv["ip"], inv["want"])
             return False
+        self._declined.pop((key, inv["want"]), None)
+        self._declined.pop((inv["ip"], inv["want"]), None)
+        if inv["want"] == "seedlink":
+            s = self.config.get("seedlink_in") or {}
+            self.config.update_section("seedlink_in", {"enabled": True, "blocked": [
+                x for x in s.get("blocked") or [] if x not in (inv["ip"], key)]})
+            log.info("SeedLink Receive switched on at the request of %s (%s)", inv["name"] or inv["ip"], inv["ip"])
+            self.apply_settings()
+            return True
         section = "gcf_client" if inv["want"] == "receive" else "gcf_server"
         cur = self.config.get(section) or {}
         values = {"enabled": True}
         if not cur.get("enabled"):
             values["port"] = inv["port"]
+        if section == "gcf_client":
+            values["blocked"] = [x for x in cur.get("blocked") or [] if x != inv["ip"]]
         self.config.update_section(section, values)
         log.info("%s switched on at the request of %s (%s), port %s", "Receive" if section == "gcf_client" else "Send",
                  inv["name"] or inv["ip"], inv["ip"], values.get("port", cur.get("port")))
@@ -821,6 +925,8 @@ class Engine:
             return
         rx = GcfReceiver(self.hub)
         rx.about = self._about
+        rx.on_bye = self._on_bye
+        rx.set_blocked(self._gcf_blocked())
         self._set_find_port(rx)
         if self._shares_server(bind, port):
             rx.attach(self.gcf_server, self._gs_port)      # one port for Send and Receive
@@ -847,15 +953,246 @@ class Engine:
         if rx is not None:
             await rx.close(farewell=farewell)
 
-    def _about(self):
-        """What this PC answers to "SVFIND" (core/peer_find.py): its name, whether it sends and
-        receives, its stations."""
+    def _about(self, ip=None):
+        """What this PC answers to "SVFIND" (core/peer_find.py) of the PC at `ip`: its name,
+        whether it sends and receives (not for a PC whose data were removed here), its stations."""
         stations = sorted({".".join(sid.split(".")[:2]) for sid in self.hub.stream_ids()})
+        sl_on, sl_blocked = self._slin_settings()
         return {"version": VERSION, "name": socket.gethostname(), "send": self.gcf_server is not None,
-                "receive": self.receiver is not None,
+                "receive": self.receiver is not None and (ip is None or ip not in self._gcf_blocked()),
                 "send_port": self._gs_port or (self._gs_cfg or self._gcf_server_settings())[2],
                 "receive_port": self._rx_port or (self._rx_cfg or self._receiver_settings())[2],
-                "stations": stations, "channels": len(self.hub.stream_ids())}
+                "seedlink_in": bool(sl_on and self._sl_server is not None and (ip is None or ip not in sl_blocked)),
+                "seedlink_port": self._sl_port or (self._sl_cfg or self._server_settings())[2],
+                "id": self.install_id, "stations": stations, "channels": len(self.hub.stream_ids())}
+
+    def _gcf_blocked(self):
+        return {str(x) for x in (self.config.get("gcf_client") or {}).get("blocked") or []}
+
+    def _slin_keys(self, who):
+        """The SeedLink links of `who`: "ip#id" (that one) or an address (every one from there)."""
+        if "#" in who:
+            return [k for k in list(self._pushed) if k == who]
+        return [k for k in list(self._pushed) if k == who or k.startswith(who + "#")]
+
+    def _drop_slin(self, key):
+        """Stop a SeedLink link that sends here and forget its channels and resume position."""
+        link = self._pushed.pop(key, None)
+        if link is not None:
+            link.removed = True
+            link.stop_event.set()
+        sids = self.hub.forget_source(seedlink_push.SOURCE_PREFIX + key)
+        self.state.drop_source(seedlink_push.SOURCE_PREFIX + key)
+        return link, sids
+
+    def _slin_settings(self):
+        """(enabled, blocked addresses / "ip#id" keys) of SeedLink Receive."""
+        s = self.config.get("seedlink_in") or {}
+        return bool(s.get("enabled", False)), {str(x) for x in s.get("blocked") or []}
+
+    # ------------------------------------------------------------------ ending links (SVBYE)
+    def _send_udp(self, data, addr):
+        """One datagram (from the find port when it is open)."""
+        try:
+            t = self.finder.transport if self.finder is not None else None
+            if t is not None:
+                t.sendto(data, addr)
+                return
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s.sendto(data, addr)
+            finally:
+                s.close()
+        except OSError as e:
+            log.debug("sending to %s failed: %s", addr, e)
+
+    def _say_bye(self, role, what, ip, port=None):
+        """Tell the PC at ip that this PC ends a link (to its find port, and to `port` - the GCF
+        port of a GCF link - twice: UDP may lose one)."""
+        pkt = peer_find.bye_packet(role, what, self._about(), port or 0)
+        find_port = (self._find_cfg or self._find_settings())[2] or peer_find.FIND_PORT
+        for _ in range(2):
+            self._send_udp(pkt, (ip, find_port))
+            if port:
+                self._send_udp(pkt, (ip, int(port)))
+
+    def _removed_here(self, kind, ip):
+        """Engine thread: the user removed a computer that sends here (remove_peer)."""
+        if kind == "gcf":
+            rx = self.receiver
+            port = None
+            if rx is not None:
+                s = rx.senders.get(ip)
+                port = s["port"] if s else None
+                rx.set_blocked(self._gcf_blocked())
+                rx.drop_sender(ip, "removed on this PC")
+            self.hub.forget_source(GCF_PREFIX + ip)
+            self._say_bye("receiver", "gcf", ip, port)
+            return
+        for key in self._slin_keys(ip) or [ip]:
+            self._drop_slin(key)
+        self._say_bye("receiver", "seedlink", ip.split("#")[0])
+
+    def _on_bye(self, addr, info):
+        """Another PC ends a link (core/peer_find.py SVBYE), engine thread. role "sender": it no
+        longer sends here - its channels leave the lists; role "receiver": it no longer takes this
+        PC's data - it is taken out of this PC's Send list."""
+        ip, role, what = addr[0], info["role"], info["what"]
+        who = info.get("name") or ip
+        if role == "sender":
+            if what == "gcf":
+                if self.receiver is not None:
+                    self.receiver.drop_sender(ip, f"SeismoVerse on {who} stopped sending to this PC (removed there)")
+                self.hub.forget_source(GCF_PREFIX + ip)
+            else:
+                pid = info.get("id") or ""
+                keys = self._slin_keys(f"{ip}#{pid}" if pid else ip) or [f"{ip}#{pid}" if pid else ip]
+                links, sids = [], []
+                for key in keys:
+                    link, gone = self._drop_slin(key)
+                    links += [link] if link is not None else []
+                    sids += gone
+                if links or sids:
+                    log.info("SeedLink from %s: SeismoVerse on %s stopped sending to this PC (removed there), "
+                             "%d channels removed", ip, who, len(sids))
+            return
+        section = "gcf_server" if what == "gcf" else "seedlink_server"
+        cur = list((self.config.get(section) or {}).get("clients") or [])
+        keep = [x for x in cur if str(x).rsplit(":", 1)[0].strip() != ip]
+        if keep == cur:
+            return
+        self.config.update_section(section, {"clients": keep})
+        log.info("SeismoVerse on %s (%s) removed this PC's %s data there: taken out of the Send list", who, ip,
+                 "GCF" if what == "gcf" else "SeedLink")
+        if what == "gcf":
+            if self.gcf_server is not None:
+                self.gcf_server._note(f"SeismoVerse on {who} ({ip}) removed this PC's data there: taken out of "
+                                      "this list")
+                self.gcf_server.set_fixed(self._gcf_fixed())
+        else:
+            asyncio.ensure_future(self._resync_pushes())
+
+    # ------------------------------------------------------------------ SeedLink to / from other PCs
+    def _push_targets(self):
+        """[(ip, port)] of config["seedlink_server"]["clients"]."""
+        out = []
+        for item in (self.config.get("seedlink_server") or {}).get("clients") or []:
+            try:
+                addr = parse_client(item, default_port=SEEDLINK_PORT)
+            except ValueError as e:
+                log.warning("SeedLink: computer %r in the settings is skipped: %s", item, e)
+                continue
+            if addr not in out:
+                out.append(addr)
+        return out
+
+    def _push_server(self):
+        if self._push_srv is None:
+            org = self.config.get("seedlink_server", "organization") or "SeismoVerse"
+            self._push_srv = SeedLinkServer(self.hub, organization=org)
+        return self._push_srv
+
+    async def _sync_pushes(self):
+        """Start a PushSender for every computer in the list; stop (with goodbye) the removed."""
+        want = self._push_targets()
+        gone = [self._pushers.pop(key) for key in list(self._pushers) if key not in want]
+        if gone:            # together: one that hangs in a connection never holds up the others
+            await asyncio.gather(*(ps.stop(bye=ps.state != seedlink_push.REMOVED) for ps in gone),
+                                 return_exceptions=True)
+        for ps in gone:
+            if ps.state != seedlink_push.REMOVED:
+                self._say_bye("sender", "seedlink", ps.ip)
+            log.info("SeedLink: no longer sending to %s", ps.address)
+        for key in want:
+            if key not in self._pushers:
+                ps = seedlink_push.PushSender(key[0], key[1], self._push_server(), self._about,
+                                              on_removed=self._push_removed)
+                self._pushers[key] = ps
+                ps.start()
+                log.info("SeedLink: sending to %s:%d (added by hand)", key[0], key[1])
+
+    async def _resync_pushes(self):
+        async with self._changes:
+            await self._sync_pushes()
+
+    def _push_removed(self, ip, port):
+        """The other PC answered "SVNO removed": its user removed this PC there."""
+        cur = list((self.config.get("seedlink_server") or {}).get("clients") or [])
+        keep = [x for x in cur if str(x).rsplit(":", 1)[0].strip() != ip]
+        if keep != cur:
+            self.config.update_section("seedlink_server", {"clients": keep})
+            log.info("SeedLink to %s:%d: the other PC removed this PC there - taken out of the Send list", ip, port)
+        asyncio.ensure_future(self._resync_pushes())
+
+    async def _on_push(self, reader, writer, line):
+        """A connection on the SeedLink server's port said "SVPUSH": another SeismoVerse sends its
+        data here (core/seedlink_push.py). With SeedLink Receive on it becomes a PushedLink;
+        otherwise its user's question waits (SVWAIT), or the answer is No (SVNO)."""
+        info = seedlink_push.parse_push(line) or {}
+        peer = writer.get_extra_info("peername") or ("?", 0)
+        ip = str(peer[0])
+        port = int(peer[1]) if len(peer) > 1 else 0
+        name = info.get("name") or ip
+        # one link per SeismoVerse: two PCs behind one address (an office router) are two links
+        key = f"{ip}#{info['id']}" if info.get("id") else ip
+        enabled, blocked = self._slin_settings()
+        now = time.time()
+        if ip in blocked or key in blocked or not enabled:
+            declined = max(self._declined.get((key, "seedlink"), 0.0), self._declined.get((ip, "seedlink"), 0.0))
+            if now - declined < peer_find.DECLINE_KEEP:
+                why = "removed" if ip in blocked or key in blocked else "declined"
+                writer.write(seedlink_push.answer_line(seedlink_push.NO, {"why": why, "name": socket.gethostname()}))
+            else:
+                self._invited((ip, port), {"want": "seedlink", "name": name, "version": info.get("version") or "",
+                                           "port": self._sl_port or SEEDLINK_PORT, "key": key})
+                writer.write(seedlink_push.answer_line(seedlink_push.WAIT, {"name": socket.gethostname()}))
+            await asyncio.wait_for(writer.drain(), 5)
+            return
+        old = self._pushed.get(key)
+        if old is not None and not old.ended:
+            old.stop_event.set()
+        writer.write(seedlink_push.answer_line(seedlink_push.OK, self._about(ip)))
+        await asyncio.wait_for(writer.drain(), 5)
+        link = seedlink_push.PushedLink(ip, port, name, self.hub, self.state, reader, writer, key=key)
+        link.removed = False
+        self._pushed[key] = link
+        log.info("SeedLink from %s: SeismoVerse on %s sends its data to this PC", ip, name)
+        try:
+            await link.run()
+        finally:
+            if link.removed or link.bye_from_sender:
+                if self._pushed.get(key) is link:
+                    del self._pushed[key]
+                self.hub.forget_source(seedlink_push.SOURCE_PREFIX + key)   # records that came meanwhile
+                if link.bye_from_sender:
+                    self.state.drop_source(seedlink_push.SOURCE_PREFIX + key)
+                    log.info("SeedLink from %s: SeismoVerse on %s stopped sending to this PC (removed there)",
+                             ip, name)
+
+    def _push_status(self):
+        out = [ps.status() for ps in list(self._pushers.values())]
+        have = {x["address"] for x in out}
+        for ip, port in self._push_targets():
+            if f"{ip}:{port}" not in have:
+                out.append({"address": f"{ip}:{port}", "ip": ip, "port": port, "state": "not started",
+                            "detail": "", "name": "", "sending": False, "since": 0.0, "packets": 0,
+                            "stations": "", "connections": 0})
+        return out
+
+    def _slin_status(self):
+        enabled, blocked = self._slin_settings()
+        stats = self.hub.stats_snapshot()
+        senders = []
+        for ip, link in list(self._pushed.items()):
+            st = link.status()
+            mine = [s for s in stats.values() if s.get("source") == st["source"]]
+            st["stations"] = sorted({f"{s['net']}.{s['sta']}" for s in mine})
+            st["channels"] = len(mine)
+            st["last"] = max((s.get("last_arrival") or 0.0 for s in mine), default=0.0)
+            senders.append(st)
+        return {"enabled": enabled, "blocked": sorted(blocked), "port": self._sl_port or self._server_settings()[2],
+                "listening": bool(enabled and self._sl_server is not None),
+                "server_on": self._sl_server is not None, "senders": senders}
 
     def _receiver_status(self):
         enabled, bind, port, servers = self._rx_cfg or self._receiver_settings()
@@ -934,6 +1271,7 @@ class Engine:
             return
         org = self.config.get("seedlink_server", "organization") or "SeismoVerse"
         server = SeedLinkServer(self.hub, organization=org)
+        server.on_push = self._on_push              # another SeismoVerse sends its data here
         try:
             self._sl_server = await asyncio.start_server(server.handle, bind, port)
         except OSError as e:
@@ -1004,6 +1342,13 @@ class Engine:
                 self.receiver.set_servers(rx_new[3])
             else:
                 self._rx_cfg = rx_new
+            if self.receiver is not None:
+                self.receiver.set_blocked(self._gcf_blocked())
+            sl_on, sl_blocked = self._slin_settings()
+            for key, link in list(self._pushed.items()):
+                if not link.ended and (not sl_on or key in sl_blocked or link.ip in sl_blocked):
+                    link.stop_event.set()      # SeedLink Receive stopped (it is asked again later)
+            await self._sync_pushes()
             if self._find_settings() != self._find_cfg or (self._find_cfg[0] and self.finder is None):
                 self._close_finder()
                 await asyncio.sleep(0)
@@ -1011,7 +1356,9 @@ class Engine:
             # a request that is no longer needed (switched on meanwhile) goes away
             self.invites = [x for x in self.invites
                             if not (x["want"] == "receive" and self.receiver is not None
-                                    or x["want"] == "send" and self.gcf_server is not None)]
+                                    and x["ip"] not in self._gcf_blocked()
+                                    or x["want"] == "send" and self.gcf_server is not None
+                                    or x["want"] == "seedlink" and sl_on and x["ip"] not in sl_blocked)]
             self._open_store()
 
     # ================================================================== housekeeping
@@ -1080,4 +1427,6 @@ class Engine:
                 f"SeedLink server {self._server_text()} with {st['server']['clients']} client(s), "
                 f"GCF server {self._gcf_server_text()} with {st['gcf_server']['clients']} client(s), "
                 f"GCF receiver {self._receiver_text()}, "
+                f"SeedLink to {sum(1 for p in st['seedlink_push'] if p.get('sending'))}/{len(st['seedlink_push'])} "
+                f"computer(s), SeedLink from {sum(1 for p in st['seedlink_in']['senders'] if p.get('connected'))}, "
                 f"recordings {len(sessions)}")

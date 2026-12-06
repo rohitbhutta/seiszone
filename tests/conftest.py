@@ -31,6 +31,12 @@ def _delete_closed_widgets():
         from PySide6.QtCore import QCoreApplication, QEvent
         if QCoreApplication.instance() is not None:
             QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            # a test that ran the whole application (app.main) installed the "keep every window on
+            # the screen" filter on the one shared QApplication: the next tests size their windows
+            # themselves (larger than the offscreen screen)
+            fit = sys.modules.get("seiszone.ui.screen_fit")
+            if fit is not None:
+                fit.uninstall(QCoreApplication.instance())
 
 
 def pytest_sessionfinish(session, exitstatus):

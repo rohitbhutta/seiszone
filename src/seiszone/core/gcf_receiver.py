@@ -34,6 +34,13 @@ this PC already receives from one of its own sources (an instrument, a Gecko) is
 the network: it would be there twice, and two PCs that send to each other would otherwise send
 every channel back and forth.
 
+Ending a link (2.7.0): when the sending PC's user removes this PC from its list, it sends
+"SVBYE" (core/peer_find.py) and drop_sender() takes that computer and its channels out of the
+lists here. When this PC's user removes a sending computer (Sources > Remove, engine.remove_peer),
+its address goes into config["gcf_client"]["blocked"]: what it still sends is not used, and it
+is told to stop (it takes this PC out of its list). Its user's next "Send to this PC" asks this
+PC's user again; Yes unblocks it.
+
 Threading: everything runs in the engine's asyncio loop.
 """
 
@@ -100,7 +107,10 @@ class GcfReceiver(asyncio.DatagramProtocol):
         self._fed = {}               # SEED name -> wall time this receiver last gave the hub a record
         self._noted = set()
         self._task = None
-        self.about = None            # fn() -> dict: what this PC answers to "SVFIND" (engine)
+        self.about = None            # fn(ip) -> dict: what this PC answers to "SVFIND" (engine)
+        self.on_bye = None           # fn(addr, info): another PC ends a link (engine)
+        self.blocked = set()         # addresses whose data are not used (removed by this PC's user)
+        self.refused = 0             # blocks of those addresses not used
         self.find_port = peer_find.FIND_PORT
 
     # ------------------------------------------------------------------ life cycle
@@ -204,7 +214,7 @@ class GcfReceiver(asyncio.DatagramProtocol):
         now = time.time()
         if peer_find.is_find(data):          # who is here? (only reaches it when it has the port alone)
             try:
-                info = dict(self.about() if self.about else {})
+                info = peer_find.ask_about(self.about, addr[0])
             except Exception:  # noqa: BLE001
                 info = {}
             info.setdefault("send", False)
@@ -215,6 +225,11 @@ class GcfReceiver(asyncio.DatagramProtocol):
         if info is not None:
             self.here(addr, info, now)
             return
+        bye = peer_find.parse_bye(data)
+        if bye is not None:
+            if self.on_bye is not None:
+                self.on_bye(addr, bye)
+            return
         if len(data) <= 64 and data[:3].upper() == b"GCF":
             self._text(data[:64].strip(b" \t\r\n\0").upper(), addr, now)
             return
@@ -224,6 +239,11 @@ class GcfReceiver(asyncio.DatagramProtocol):
                             logging.DEBUG)
             return
         ip = addr[0]
+        if ip in self.blocked:
+            self.refused += 1
+            self._note_once(("blocked", ip), f"Data from {ip} not used: it was removed on this PC "
+                                             "(it is told to stop sending)")
+            return
         s = self.senders.get(ip)
         if s is None:
             s = self.senders[ip] = {"port": addr[1], "first": now, "last": 0.0, "blocks": 0, "duplicates": 0,
@@ -263,6 +283,24 @@ class GcfReceiver(asyncio.DatagramProtocol):
         s["channels"].add(sid)
         s["stations"].setdefault(".".join(sid.split(".")[:2]), "")
         self.blocks += 1
+
+    def drop_sender(self, ip, why=""):
+        """Forget a computer that sent here, with its channels (they leave the channel list).
+        Returns the channel ids that were forgotten."""
+        had = self.senders.pop(ip, None)
+        for key in [k for k in self._names if k[0] == ip]:
+            del self._names[key]
+        self._noted.discard(("junk", ip))
+        sids = self.hub.forget_source(SOURCE_PREFIX + ip)
+        if had is not None or sids:
+            self._note(f"{ip} removed{': ' + why if why else ''} ({len(sids)} channels)")
+            log.info("GCF receiver: %s removed%s (%d channels)", ip, f" - {why}" if why else "", len(sids))
+        return sids
+
+    def set_blocked(self, ips):
+        self.blocked = {str(x) for x in ips or []}
+        for key in [k for k in self._noted if k[0] == "blocked" and k[1] not in self.blocked]:
+            self._noted.discard(key)
 
     def here(self, addr, info, now=None):
         """The answer to "who is there?" from a computer this PC asks for data: its name, and
@@ -397,6 +435,7 @@ class GcfReceiver(asyncio.DatagramProtocol):
         return {
             "port": self.port, "shared": self.server is not None, "blocks": self.blocks,
             "duplicates": self.duplicates, "control": list(self.control),
+            "blocked": sorted(self.blocked), "refused": self.refused,
             "asked": [{"address": f"{ip}:{port}", "state": self.asked_state(a, now), "blocks": a["blocks"],
                        "last": a["last"], "answer": a["answer"], "since": a["since"],
                        "name": str((a.get("peer") or (0, {}))[1].get("name") or "")}

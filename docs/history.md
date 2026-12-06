@@ -4,6 +4,49 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-07 - 2.7.0: the user's seven points on 2.6.0 (NOT pushed)
+
+* The user sent 6 screenshots of 2.6.0 on two PCs (same network and VPN) with 7 points: recording
+  sample rate only "Original" / "Custom" with a red flag above the instrument's rate; remove the
+  Receive tab; SeedLink tab has no way to add a computer; removing a computer on PC 1 left its
+  channels and row on PC 2 (same network; over VPN it went); Add source did not fit the screen so
+  Add was not reachable (33 stations found) - plus a hard rule: every window must fit every
+  screen resolution; Sources: only green "Listening" while data arrive, else red, with Listen /
+  Stop per port (Gecko too); no way to remove a computer that sends here (toolbar Remove did
+  nothing); GCF to one PC and SeedLink to another at the same time.
+* Built 2.7.0 (details in docs/reports/2026-12-07-2.7.0-links-both-ways.md): core/resample.py +
+  recorder custom rate; core/seedlink_push.py (PushSender / PushedLink, SVPUSH / SVOK / SVWAIT /
+  SVNO, in-band SVBYE); peer_find SVBYE + about(ip); GCF server says bye on removal, takes itself
+  out on a receiver's bye; GCF receiver drop_sender / blocked; engine remove_peer, set_listening,
+  _on_bye, _on_push, _sync_pushes; hub.forget_source + stats "span"; Data server window 2 tabs
+  (SeedLink: Send to a computer, Find, list of computers sent to; GCF refuses port 18000 and says
+  so for an old entry like the user's 10.8.0.22:18000); Sources panel rewritten states + buttons;
+  main window SeedLink question + status "Receive SeedLink"; screen_fit.scroll_body / install
+  (every shown window kept on the screen), Add source body scrolls, External tools text wraps,
+  status bar labels shrink.
+* Found while testing: the receiver read the SVPUSH line up to its CR and took the LF left as the
+  answer to HELLO ("not a SeedLink server (answer '')") - SVPUSH lines end in LF only, and a CR LF
+  one has its LF read. A test that left the screen filter installed shrank later test windows -
+  screen_fit.uninstall for tests.
+* An independent code review (subagent) found, and 2.7.0 fixes: custom-rate recordings lost one
+  sample at each restart (off-by-one) and where two runs of a channel met (Resampler.finish now
+  ends at the next input sample's time); two custom-rate recordings into one folder wrote every
+  sample twice (written sample intervals per folder / channel / rate, also covering the previous
+  run's last 5 minutes); two SeismoVerse PCs behind one address took turns on one SeedLink link
+  (each PC now has an install id - State "install_id" - in SVPUSH / SVBYE; links, sources
+  "slin:ip#id", resume positions and Remove are per PC); PushSender.stop waited out a hanging
+  connect/answer (cancelled at once when not sending; stops run together); decoded samples of
+  resampled records stayed on the hub ring (hub clears them after the listeners); SeedLink pushed
+  back what came from the same PC (skipped now); small: set_listening read the receiver twice,
+  screen_fit's second pass resized a maximized window.
+* Checks: full suite 450 passed, 1 skipped; new tests: test_links_both_ways (14, real
+  engines), test_resample, test_screen_fit, recorder custom rate + restart + runs meeting + two
+  recordings, dialog / panel / Data server tests. Not tested here: two real PCs (the user's
+  test), a VPN.
+* Installer build/dist/SeismoVerseSetup.exe 2.7.0 (69.1 MB, 2026-12-07 03:31, SHA-256 55cd3c4d...dfac).
+  Manual (docx + pdf, 32 pages) rebuilt with new screenshots 05b_record_custom, 08_data_server_seedlink_send,
+  11_sources (08_data_server_receive.png kept, no longer used). Committed locally, not pushed.
+
 ## 2026-12-06 evening - 2.6.0: two-PC link fixed + recording sample rates (NOT pushed)
 
 * The user tried 2.5.0 on two PCs: blocks sent, nothing received on the second PC, "not showing

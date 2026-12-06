@@ -15,7 +15,7 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QByteArray, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDockWidget, QGridLayout, QLabel, QMainWindow,
                                QMessageBox, QToolBar, QVBoxLayout)
@@ -40,6 +40,15 @@ DOT = chr(0x25CF)           # status dot in the status bar
 LAYOUT_VERSION = 2          # saveState version: 2 = channels in the centre, viewers in windows of their own
 SOURCES_WIDTH = 430         # the standard layout (first start, View > Reset window layout): Sources
 LOG_HEIGHT = 190            # panel on the left, Log panel at the bottom, both docked and shown
+
+
+class StatusLabel(QLabel):
+    """A status bar text that may be cut short on a narrow screen instead of making the main
+    window wider than the screen (its tooltip has the whole text)."""
+
+    def minimumSizeHint(self):
+        s = super().minimumSizeHint()
+        return QSize(min(s.width(), 40), s.height())
 
 
 def human_bytes(n):
@@ -162,6 +171,7 @@ class MainWindow(QMainWindow):
         self.channels.addRequested.connect(self.add_to_viewer)
         self.sources.channelsRequested.connect(self.open_viewer)
         self.sources.sourceSelected.connect(lambda _sid: self._update_source_actions())
+        self.sources.selectionChanged.connect(self._update_source_actions)
 
         saved = [s for s in (config.get("view", "channels") or []) if isinstance(s, str)]
         if saved:
@@ -212,7 +222,8 @@ class MainWindow(QMainWindow):
         A = self._action
         self.act_add = A("Add source", self.add_source, "add", "Add an instrument or SeedLink server by IP address",
                          "Ctrl+N")
-        self.act_remove = A("Remove", self.sources.remove_selected, "remove", "Remove the selected source")
+        self.act_remove = A("Remove", self.sources.remove_selected, "remove",
+                            "Remove the selected source, or the selected computer that sends to this PC")
         self.act_reconnect = A("Reconnect", self.sources.reconnect_selected, "reconnect",
                                "Drop and re-open the connection of the selected source")
         self.act_view = A("Open viewer", self.open_viewer, "channel",
@@ -279,8 +290,9 @@ class MainWindow(QMainWindow):
     def _build_status_bar(self):
         sb = self.statusBar()
         self.st = {}
-        for key in ("sources", "gecko", "server", "gcf_server", "gcf_client", "recording", "disk", "clock"):
-            lab = QLabel()
+        for key in ("sources", "gecko", "server", "gcf_server", "gcf_client", "seedlink_in", "recording", "disk",
+                    "clock"):
+            lab = StatusLabel()          # shrinks on a narrow screen (full text in its tooltip)
             sb.addPermanentWidget(lab)
             self.st[key] = lab
 
@@ -342,7 +354,7 @@ class MainWindow(QMainWindow):
 
     def _update_source_actions(self):
         has = bool(self.sources.selected_source_id())
-        self.act_remove.setEnabled(has)
+        self.act_remove.setEnabled(self.sources.can_remove())   # a source, or a computer that sends here
         self.act_reconnect.setEnabled(has)
 
     @staticmethod
@@ -351,7 +363,7 @@ class MainWindow(QMainWindow):
         label.setText(text)
         style = f"padding: 0 10px; border-left: 1px solid {theme.COLORS['border']};"
         label.setStyleSheet(style + (f" color: {color};" if color else ""))
-        label.setToolTip(tip)
+        label.setToolTip(tip or text)
 
     def _update_status(self, status, sessions):
         self.ask_invite((status or {}).get("invites") or [])
@@ -403,16 +415,29 @@ class MainWindow(QMainWindow):
         gr = status.get("gcf_client") or {}
         sending = [x for x in gr.get("senders") or [] if x.get("sending")]
         if gr.get("error"):
-            self._set(self.st["gcf_client"], f"Receive :{gr.get('port')} - not receiving", c["danger"], gr["error"])
+            self._set(self.st["gcf_client"], f"Receive GCF :{gr.get('port')} - not receiving", c["danger"], gr["error"])
         elif gr.get("listening"):
             k = len(sending)
-            self._set(self.st["gcf_client"], f"Receive :{gr.get('port')} - {k} computer{'s' if k != 1 else ''}",
+            self._set(self.st["gcf_client"], f"Receive GCF :{gr.get('port')} - {k} computer{'s' if k != 1 else ''}",
                       c["ok"] if k else None, "\n".join(x.get("address", "") for x in sending)
-                      or "Waiting for data from other computers (Data server window > Receive)")
+                      or "Waiting for data from other computers (Sources > Receive GCF)")
         else:
             self.st["gcf_client"].hide()
         if gr.get("error") or gr.get("listening"):
             self.st["gcf_client"].show()
+
+        sl = status.get("seedlink_in") or {}
+        live = [x for x in sl.get("senders") or [] if x.get("connected")]
+        if sl.get("enabled"):
+            k = len(live)
+            self._set(self.st["seedlink_in"], f"Receive SeedLink :{sl.get('port')} - {k} computer{'s' if k != 1 else ''}",
+                      c["ok"] if k else (None if sl.get("server_on") else c["danger"]),
+                      "\n".join(f"{x.get('name') or x.get('ip')} ({x.get('ip')})" for x in live)
+                      or ("Waiting for other SeismoVerse PCs to send (Sources > Receive SeedLink)" if sl.get("server_on")
+                          else "The SeedLink server is stopped: nothing can arrive (Sources > SeedLink server > Listen)"))
+            self.st["seedlink_in"].show()
+        else:
+            self.st["seedlink_in"].hide()
 
         rec = [x for x in sessions if x.get("state") == "recording"]
         if rec:
@@ -578,8 +603,11 @@ class MainWindow(QMainWindow):
         inv = invites[0]
         who = f"SeismoVerse on {inv.get('name') or inv['ip']} ({inv['ip']})"
         if inv["want"] == "receive":
-            text = (f"{who} wants to send all its data to this PC.\n\nReceive it? Yes switches on Data server > "
-                    f"Receive > \"Receive data from other computers\" (UDP port {inv['port']}).")
+            text = (f"{who} wants to send all its data to this PC (GCF over UDP).\n\nReceive it? Yes switches on "
+                    f"Sources > Receive GCF (UDP port {inv['port']}).")
+        elif inv["want"] == "seedlink":
+            text = (f"{who} wants to send all its data to this PC (SeedLink over TCP, this PC's SeedLink port "
+                    f"{inv['port']}).\n\nReceive it? Yes switches on Sources > Receive SeedLink.")
         else:
             text = (f"{who} asks for all of this PC's data.\n\nSend it? Yes switches on Data server > Send > \"Send "
                     f"all data to other computers on the network\" (UDP port {inv['port']}).")
@@ -608,8 +636,8 @@ class MainWindow(QMainWindow):
         if dlg is not None and yes:
             dlg.sync_switches()
         if yes:
-            log.info("%s switched on at the request of %s", "Receive" if inv["want"] == "receive" else "Send",
-                     inv.get("name") or inv.get("ip"))
+            log.info("%s switched on at the request of %s", {"receive": "Receive GCF", "seedlink": "Receive SeedLink"}
+                     .get(inv["want"], "Send"), inv.get("name") or inv.get("ip"))
         return yes
 
     def open_data_server(self):

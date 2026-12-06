@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from seiszone.config import State, validate_source
-from seiszone.core import gcf, gcf_server, mseed
+from seiszone.core import gcf, gcf_server, mseed, peer_find
 from seiszone.core.gcf_link import GcfLink
 from seiszone.core.gcf_server import GcfServer
 from seiszone.core.hub import DataHub
@@ -269,7 +269,10 @@ def test_hand_added_client_gets_data_without_asking(tmp_path):
         more, _y = records(SID, T0 + 10, 400, seed=6)
         for r in more:
             hub.add_record(r, "t")
-        assert not [d for d in await _drain(cl.got) if d != gcf.ACKN]     # nothing more is sent
+        left = [d for d in await _drain(cl.got) if d != gcf.ACKN]
+        # 2.7.0: it is told it was removed (SVBYE, twice - UDP may lose one), then nothing more
+        byes = [peer_find.parse_bye(d) for d in left]
+        assert len(byes) == 2 and all(b and b["role"] == "sender" and b["what"] == "gcf" for b in byes)
         # a computer that asked by itself and is then added by hand stays, now kept
         tr2, cl2 = await loop.create_datagram_endpoint(Client, remote_addr=("127.0.0.1", port))
         tr2.sendto(b"GCFSEND:B")

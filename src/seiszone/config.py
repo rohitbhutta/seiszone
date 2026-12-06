@@ -66,13 +66,18 @@ DEFAULTS = {
     "sources": [],
     "gecko": {"enabled": True, "bind": "0.0.0.0", "ports": [58772], "rename": {}},
     "seedlink_server": {"enabled": True, "bind": "0.0.0.0", "port": 18000, "organization": "SeismoVerse",
-                        "buffer_days": 2, "buffer_folder": ""},
+                        "buffer_days": 2, "buffer_folder": "",
+                        "clients": []},  # ["ip:port"]: SeismoVerse PCs it sends to over TCP (core/seedlink_push.py)
+    # SeedLink data another SeismoVerse sends to this PC (on the SeedLink server's port); the user's
+    # Yes switches it on. blocked: addresses removed here (Sources > Remove), not taken again
+    "seedlink_in": {"enabled": False, "blocked": []},
     "gcf_server": {"enabled": False, "bind": "0.0.0.0", "port": 1567, "max_rate": 1000,
                    "protocol": 45,      # datagram version: 45 like the instruments, or 40 (older receivers)
                    "clients": []},      # ["ip:port"]: computers it sends to without being asked (added by hand)
     # data other computers send to this PC (another SeismoVerse's GCF server): pushed to it, or asked for
     "gcf_client": {"enabled": False, "bind": "0.0.0.0", "port": 1567,
-                   "servers": []},      # ["ip:port"]: computers this PC asks for their data
+                   "servers": [],       # ["ip:port"]: computers this PC asks for their data
+                   "blocked": []},      # addresses removed here (Sources > Remove): their data are not used
     # other SeismoVerse PCs find this one here and ask it to switch Receive / Send on (the user answers)
     "find": {"enabled": True, "bind": "0.0.0.0", "port": 15670},
     "recording": {"folder": "", "file_minutes": 60, "layout": "channel"},

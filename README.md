@@ -8,7 +8,7 @@ SeedLink so other programs can read it.
 It is built only on open standards: SeedLink 3, Guralp GCF / Scream protocol, Kelunji Gecko
 telemetry framing, miniSEED 2 and FDSN StationXML.
 
-Version 2.6.0 (named SeisZone up to 1.9.0). User manual (Word and PDF): `docs/manual/`. Python 3.14, PySide6 (Qt 6), pyqtgraph, numpy, scipy.
+Version 2.7.0 (named SeisZone up to 1.9.0). User manual (Word and PDF): `docs/manual/`. Python 3.14, PySide6 (Qt 6), pyqtgraph, numpy, scipy.
 
 ## Features
 
@@ -42,6 +42,13 @@ Version 2.6.0 (named SeisZone up to 1.9.0). User manual (Word and PDF): `docs/ma
   with a report of samples and gaps.
 * **SeedLink server** (port 18000, the standard SeedLink port) that offers every channel SeismoVerse receives to other
   programs, on this PC (`127.0.0.1:18000`) or on the network.
+* **Two (or more) SeismoVerse PCs** through the Data server: GCF over UDP and SeedLink over TCP
+  sent to chosen computers (Find SeismoVerse PCs, Send to this PC; the other PC's user says Yes),
+  also both at once to different PCs; removing a link on either PC ends it on both.
+* **Recording at the original or a custom sample rate** (custom: filtered and resampled down,
+  never above an instrument's rate).
+* **Sources panel** with green Listening / red Stopped or No data, and Listen / Stop / Remove for
+  every instrument and port. Every window fits every screen size (long content scrolls).
 * **Recordings window** of its own (minimize, maximize, a divider to size the recordings list).
 * **Spectrum** of the visible data, tray icon, start with Windows, dark and light colours,
   program log file.

@@ -23,10 +23,11 @@ import time
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem,
-                               QVBoxLayout)
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import theme
+from .screen_fit import scroll_body
 
 log = logging.getLogger("seiszone")
 
@@ -164,7 +165,12 @@ class AddSourceDialog(QDialog):
         buttons.addWidget(self.manual_button)
         buttons.addWidget(self.add_button)
 
-        lay = QVBoxLayout(self)
+        # 2.7.0: everything above the buttons scrolls, so the dialog fits any screen and Add /
+        # Cancel stay in view (a server with 33 stations made it 1100 points tall: Add was below
+        # the bottom of the user's screen)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
         lay.addWidget(title)
         lay.addWidget(intro)
@@ -177,7 +183,12 @@ class AddSourceDialog(QDialog):
         lay.addLayout(prog)
         lay.addWidget(self.progress)
         lay.addWidget(self.card, 1)
-        lay.addLayout(buttons)
+        self.body = scroll_body(body)
+        outer = QVBoxLayout(self)
+        outer.setSpacing(8)
+        outer.addWidget(self.body, 1)
+        outer.addLayout(buttons)
+        self.resize(720, 640)
         self.edit.setFocus()
 
     def _build_card(self):
@@ -192,6 +203,15 @@ class AddSourceDialog(QDialog):
         self.card_summary.setWordWrap(True)
         self.card_summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.card_summary.setStyleSheet("border: 0;")
+        self.card_summary.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        # a server with many stations: the list scrolls in a box of its own (the channels below
+        # stay in view)
+        self.summary_area = QScrollArea()
+        self.summary_area.setWidgetResizable(True)
+        self.summary_area.setFrameShape(QFrame.NoFrame)
+        self.summary_area.setStyleSheet("QScrollArea { border: 0; background: transparent; }")
+        self.summary_area.setWidget(self.card_summary)
+        self.summary_area.setMaximumHeight(170)
         self.card_notes = QLabel()
         self.card_notes.setWordWrap(True)
         self.card_notes.setStyleSheet(f"color: {c['warn']}; border: 0;")
@@ -219,7 +239,7 @@ class AddSourceDialog(QDialog):
         grid = QGridLayout(card)
         grid.setContentsMargins(12, 10, 12, 10)
         grid.addWidget(self.card_title, 0, 0, 1, 4)
-        grid.addWidget(self.card_summary, 1, 0, 1, 4)
+        grid.addWidget(self.summary_area, 1, 0, 1, 4)
         grid.addWidget(self.card_notes, 2, 0, 1, 4)
         grid.addWidget(name_label, 3, 0)
         grid.addWidget(self.name, 3, 1, 1, 3)

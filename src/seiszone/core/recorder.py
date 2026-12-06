@@ -21,12 +21,21 @@ cannot be written (disk full, drive gone) wait in memory up to PENDING_MAX_BYTES
 retried; any still unwritten when SeisZone closes are reported in the log with their time span,
 and the channel's end is set back so the next start logs the hole as a GAP.
 
-Sample rates (2.6.0, like the earlier viewer's Recording options "Auto Record - High / Low Sample
-Rates" with its "Sample Rates >=" limit; written from its user guide, nothing of it copied): a
-recording of "all channels" can take only some sample rates, also for channels that appear
-later - rates={"mode": "high", "limit": 20} (20 sps and more), {"mode": "low", "limit": 20}
-(below 20 sps) or {"mode": "only", "rates": [200.0, 5.0]}. Nothing is resampled: each channel is
-recorded at the rate the instrument sends (the rates themselves are set in the instrument).
+Sample rate (2.7.0, Recordings > New recording > Sample rate): "Original sample rate" (rates
+None: every record byte for byte, as above) or "Custom sample rate" - rates={"mode": "custom",
+"rate": 50}: each channel faster than that is low-pass filtered and resampled DOWN to it
+(core/resample.py, samples on the clock grid k / rate) and written as new Steim2 records into
+"<folder>/<rate> sps" (so they never mix with original files of the same channel). A channel
+sending exactly that rate is written as it came; one sending LESS is never resampled up: it is
+written at its own rate (the dialog refuses such a choice in red; the log notes a channel that
+appears later). Resampled records are written once ~1000 samples or a minute are ready, at the
+end of a file period and when a run ends (a gap, idle, stop, closing). What is written is noted
+per folder, channel and rate (sample indices on the grid, merged intervals): a sample is never
+written twice - not by two recordings into the same folder, and not after a restart (the last
+REPEAT_WINDOW s the previous run wrote count as written; after a crash the saved end may be a
+few seconds old). 2.6.0 recordings with
+{"mode": "high" | "low", "limit": 20} or {"mode": "only", "rates": [...]} (the channels of some
+rates only) go on as they were started.
 
 Each recording folder has recording_log.txt (UTF-8, local time and UTC): start, every new file,
 gaps per channel, streams going silent and coming back, write errors, stop.
@@ -46,13 +55,16 @@ import threading
 import time
 import uuid
 
+import numpy as np
+
 from . import mseed
+from .resample import Resampler, to_counts
 
 log = logging.getLogger("seiszone")
 
 FILE_MINUTES = (15, 30, 60)
 LAYOUTS = ("channel", "station")
-RATE_MODES = ("high", "low", "only")
+RATE_MODES = ("high", "low", "only", "custom")
 RATE_LIMIT = 20.0                  # sps: the usual limit between high and low sample rates
 LOG_NAME = "recording_log.txt"
 FILE_RE = re.compile(r"^(?P<code>.+?)(?:_(?P<day>\d{8})_(?P<hm>\d{4})_\d{4}|__(?P<stamp>\d{8}T\d{6})Z)\.mseed$")
@@ -69,6 +81,13 @@ DISK_WARN_BYTES = 5 * 1024 ** 3
 DISK_WARN_FRACTION = 0.05
 TICK = 5.0
 UTC = dt.timezone.utc
+RESAMPLE_PIECES = 4                # runs of one channel resampled at once (live + backfill)
+RESAMPLE_IDLE = 60.0               # s: a run not continued this long (or 3 records' time) is finished
+OUT_BATCH = 1000                   # resampled samples encoded together (full 512-byte records)
+OUT_FLUSH = 60.0                   # s: resampled samples are written at least this often
+REPEAT_WINDOW = 300.0              # s before the previous run's last written sample: not written again
+COVER_MAX = 64                     # written intervals kept per folder, channel and rate
+RATE_EPS = 1e-6
 
 
 def period_start(t, minutes):
@@ -78,12 +97,21 @@ def period_start(t, minutes):
 
 
 def normal_rates(rates):
-    """The sample-rate choice of a recording, checked: None (every rate) or {"mode": "high" | "low",
-    "limit": sps} or {"mode": "only", "rates": [sps, ...]}. ValueError for the user otherwise."""
+    """The sample-rate choice of a recording, checked: None (original rates), {"mode": "custom",
+    "rate": sps} (resampled down to that rate), or the 2.6.0 choices {"mode": "high" | "low",
+    "limit": sps} / {"mode": "only", "rates": [sps, ...]}. ValueError for the user otherwise."""
     if not rates:
         return None
     if not isinstance(rates, dict) or rates.get("mode") not in RATE_MODES:
         raise ValueError(f"unknown sample-rate choice {rates!r}")
+    if rates["mode"] == "custom":
+        try:
+            rate = float(rates.get("rate"))
+        except (TypeError, ValueError):
+            raise ValueError("the custom sample rate must be a number") from None
+        if not 0 < rate <= 5000:
+            raise ValueError("the custom sample rate must be above 0 and at most 5000 sps")
+        return {"mode": "custom", "rate": rate}
     if rates["mode"] == "only":
         try:
             got = sorted({round(float(r), 6) for r in rates.get("rates") or []}, reverse=True)
@@ -103,7 +131,7 @@ def normal_rates(rates):
 
 def rate_wanted(rates, rate):
     """True when a channel of this sample rate is recorded under the choice `rates`."""
-    if not rates:
+    if not rates or rates["mode"] == "custom":
         return True
     if rates["mode"] == "high":
         return rate >= rates["limit"] - 1e-9
@@ -115,12 +143,24 @@ def rate_wanted(rates, rate):
 def rates_text(rates):
     """The sample-rate choice in words: "all sample rates", "20 sps and more", ..."""
     if not rates:
-        return "all sample rates"
+        return "original sample rate"
+    if rates["mode"] == "custom":
+        return f"resampled to {rates['rate']:g} sps"
     if rates["mode"] == "high":
         return f"{rates['limit']:g} sps and more"
     if rates["mode"] == "low":
         return f"below {rates['limit']:g} sps"
     return "only " + ", ".join(f"{r:g}" for r in rates["rates"]) + " sps"
+
+
+def custom_rate(rates):
+    """The custom sample rate of a choice (sps), or None (original rates)."""
+    return float(rates["rate"]) if rates and rates.get("mode") == "custom" else None
+
+
+def custom_folder(folder, rate):
+    """Where a recording resampled to `rate` writes: a folder of its own in the chosen one."""
+    return os.path.join(folder, f"{rate:g} sps")
 
 
 def file_name(code, p0, minutes):
@@ -174,7 +214,7 @@ class _Session:
     """One recording. Persistent fields are saved in State["recordings"]; the rest is runtime."""
 
     SAVED = ("id", "name", "folder", "sids", "rates", "file_minutes", "layout", "started", "stopped", "state",
-             "files", "bytes", "last_write", "last_file", "last_end")
+             "files", "bytes", "last_write", "last_file", "last_end", "out_end")
 
     def __init__(self, **kw):
         self.id = kw["id"]
@@ -204,6 +244,11 @@ class _Session:
         self.arrival = {}                                 # station -> wall time of the newest record
         self.silent = set()                               # stations reported silent
         self.paths = {}                                   # (sid, period) -> file path
+        self.custom = custom_rate(self.rates)             # resampled to this rate (None: original)
+        self.out_end = dict(kw.get("out_end") or {})      # sid -> end of the newest resampled record
+        self.pieces = {}                                  # sid -> [_Piece] being resampled
+        self.out_seq = {}                                 # sid -> next record number of resampled records
+        self.noted = set()                                # channels noted once (own rate kept)
 
     @property
     def active(self):
@@ -213,6 +258,12 @@ class _Session:
         if self.sid_set is not None:
             return sid in self.sid_set
         return rate is None or rate_wanted(self.rates, rate)
+
+    def out_rate(self, rate):
+        """The rate a channel of this rate is resampled to, or None: written as it came."""
+        if self.custom is None or rate <= self.custom * (1 + RATE_EPS):
+            return None
+        return self.custom
 
     def path_for(self, rec):
         key = (rec.sid, period_start(rec.start, self.file_minutes))
@@ -239,6 +290,33 @@ class _Session:
         return d
 
 
+def _cover_add(lst, a, b):
+    """Note the sample indices [a, b) as written: lst stays sorted and merged, at most COVER_MAX
+    intervals (the oldest go first)."""
+    if b <= a:
+        return
+    lst.append([a, b])
+    lst.sort()
+    merged = []
+    for x, y in lst:
+        if merged and x <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], y)
+        else:
+            merged.append([x, y])
+    lst[:] = merged[-COVER_MAX:]
+
+
+class _Piece:
+    """One run of a channel being resampled (custom sample rate): its Resampler and the resampled
+    samples waiting to be written (the first at index k on the output grid)."""
+
+    __slots__ = ("rs", "used", "since", "span", "k", "y")
+
+    def __init__(self, rs, now):
+        self.rs, self.used, self.since, self.span = rs, now, now, 0.0
+        self.k, self.y = None, []
+
+
 class RecordingManager:
     """Recordings of hub data into miniSEED period files (plan.md 5.11)."""
 
@@ -256,6 +334,7 @@ class RecordingManager:
         self._unreadable = []         # state entries that are not understood: saved back unchanged
         self._seen_paths = set()      # files this run has appended to (or created)
         self._existing = {}           # path -> record keys already in a file that existed before
+        self._covered = {}            # (folder, sid, rate) -> [[a, b)] resampled sample indices written
         for d in state.get("recordings", []) or []:
             try:
                 s = _Session(**d)
@@ -264,6 +343,11 @@ class RecordingManager:
                 self._unreadable.append(d)
                 continue
             self._sessions.append(s)
+            if s.active and s.custom is not None:
+                for sid, end in s.out_end.items():       # what the previous run wrote last
+                    hi = int(round(float(end) * s.custom))
+                    lo = int(np.ceil((float(end) - REPEAT_WINDOW) * s.custom - RATE_EPS))
+                    _cover_add(self._covered.setdefault((s.folder, sid, round(s.custom, 6)), []), lo, hi)
             if s.active:
                 now = time.time()
                 for station in self._stations_of(s):
@@ -282,7 +366,9 @@ class RecordingManager:
         """Start a recording; returns its id. sids=None records every channel, including channels
         that appear later - only those of the sample rates chosen by `rates` (see normal_rates),
         when given. ValueError for bad arguments or a folder that cannot be created."""
-        rates = normal_rates(rates) if sids is None else None
+        rates = normal_rates(rates)
+        if sids is not None and custom_rate(rates) is None:
+            rates = None                       # a list of channels: the 2.6.0 rate choices do not apply
         file_minutes = int(file_minutes)
         if file_minutes not in FILE_MINUTES:
             raise ValueError("the file length must be 15, 30 or 60 minutes")
@@ -296,6 +382,8 @@ class RecordingManager:
             if bad:
                 raise ValueError(f"not a channel id (NET.STA.LOC.CHA): {', '.join(bad)}")
         folder = os.path.abspath(folder or self.folder_default)
+        if custom_rate(rates) is not None:
+            folder = custom_folder(folder, custom_rate(rates))
         try:
             os.makedirs(folder, exist_ok=True)
         except OSError as e:
@@ -308,16 +396,23 @@ class RecordingManager:
             for station in self._stations_of(s):
                 s.arrival[station] = now
             self._sessions.append(s)
-            chans = ("all channels (also channels that appear later)" + ("" if rates is None else
-                     f" of {rates_text(rates)}") if sids is None else ", ".join(sids))
+            chans = ("all channels (also channels that appear later)" + ("" if rates is None or custom_rate(rates)
+                                                                           else f" of {rates_text(rates)}")
+                     if sids is None else ", ".join(sids))
             self._rec_log(s, f"RECORDING STARTED  id={rid}")
             self._rec_log(s, f"  channels   : {chans}")
             self._rec_log(s, f"  file length: {file_minutes} min (aligned to the clock, UTC)")
             self._rec_log(s, "  layout     : " + ("one file per channel" if layout == "channel"
                                                    else "one file per station (all its channels)"))
             self._rec_log(s, f"  folder     : {folder}")
+            if s.custom is not None:
+                self._rec_log(s, f"  sample rate: {s.custom:g} sps - faster channels low-pass filtered and "
+                                 "resampled to it; a channel at this rate or slower is written as it comes")
+            else:
+                self._rec_log(s, "  sample rate: original (every record as the instrument sent it)")
             self._persist(force=True)
-        log.info("recording %r started: %s, %d min files -> %s", s.name, chans, file_minutes, folder)
+        log.info("recording %r started: %s, %s, %d min files -> %s", s.name, chans, rates_text(rates),
+                 file_minutes, folder)
         return rid
 
     def stop(self, rid):
@@ -326,6 +421,7 @@ class RecordingManager:
             s = self._find(rid)
             if s is None or not s.active:
                 return False
+            self._finish_runs(s, time.time())
             self._retry_pending(s)
             s.state, s.stopped = "stopped", time.time()
             self._close_handles()
@@ -360,6 +456,8 @@ class RecordingManager:
         self.hub.remove_listener(self.on_record)
         with self.lock:
             for s in self._sessions:
+                if s.active and s.pieces:
+                    self._finish_runs(s, time.time())
                 if s.active and s.pending:
                     self._retry_pending(s)
                 if s.active and s.pending:
@@ -410,24 +508,143 @@ class RecordingManager:
             gone = now - s.arrival.get(station, now)
             self._rec_log(s, f"{station}: data back after {gone / 60:.1f} min without data")
         s.arrival[station] = now
-        path = s.path_for(rec)
-        if self._already_in(path, rec):   # resent after a crash: in the file already
-            if rec.end > s.last_end.get(sid, rec.end - 1):
-                s.last_end[sid] = rec.end
-            return
+        out_rate = s.out_rate(rec.rate)
+        path = None
+        if out_rate is None:
+            path = s.path_for(rec)
+            if self._already_in(path, rec):   # resent after a crash: in the file already
+                if rec.end > s.last_end.get(sid, rec.end - 1):
+                    s.last_end[sid] = rec.end
+                return
         prev = s.last_end.get(sid)
         if prev is None:
-            self._rec_log(s, f"{sid}: first data, {rec.rate:g} sps, from {mseed.fmt_time(rec.start, ms=True)}")
+            how = f", resampled to {out_rate:g} sps" if out_rate is not None else ""
+            self._rec_log(s, f"{sid}: first data, {rec.rate:g} sps{how}, from {mseed.fmt_time(rec.start, ms=True)}")
+            if s.custom is not None and out_rate is None and rec.rate < s.custom * (1 - RATE_EPS) \
+                    and sid not in s.noted:
+                s.noted.add(sid)
+                self._rec_log(s, f"{sid} sends {rec.rate:g} sps, less than the custom {s.custom:g} sps: written at "
+                                 "its own rate (a sample rate is never raised)")
         elif rec.start > prev + GAP_SAMPLES / rec.rate:
             gap = rec.start - prev
             self._rec_log(s, f"GAP {sid}: {gap:.3f} s ({round(gap * rec.rate)} samples) from "
                              f"{mseed.fmt_time(prev, ms=True)} to {mseed.fmt_time(rec.start, ms=True)}")
         if prev is None or rec.end > prev:
             s.last_end[sid] = rec.end
+        if out_rate is not None:
+            self._resample(s, rec, out_rate, now)
+            return
         if path in written:
             return
         written.add(path)
         self._write(s, [(path, rec.raw)], now)
+
+    # ------------------------------------------------------------------ custom sample rate
+    def _resample(self, s, rec, rate, now):
+        """Feed a record to the run of its channel it continues (or a new run: a gap, older data
+        from a backfill) and write what is ready."""
+        sid = rec.sid
+        pieces = s.pieces.setdefault(sid, [])
+        tol = 0.5 / rec.rate
+        same = [p for p in pieces if abs(p.rs.rate_in - rec.rate) <= RATE_EPS * rec.rate]
+        for p in [p for p in pieces if p not in same]:      # the instrument's rate changed
+            self._end_piece(s, sid, p, now)
+        piece = next((p for p in same if abs(p.rs.next_in - rec.start) <= tol), None)
+        if piece is None:
+            before = [p for p in same if p.rs.next_in < rec.start - tol]
+            if before:          # a gap after the run this record would have continued: that run ends
+                self._end_piece(s, sid, max(before, key=lambda p: p.rs.next_in), now)
+            while len(s.pieces.get(sid, [])) >= RESAMPLE_PIECES:
+                self._end_piece(s, sid, min(s.pieces[sid], key=lambda p: p.used), now)
+            piece = _Piece(Resampler(rec.rate, rate, rec.start), now)
+            s.pieces.setdefault(sid, []).append(piece)
+        piece.used = now
+        piece.span = max(rec.end - rec.start, 0.0)
+        # decoded here without keeping the samples on the record (the hub's ring holds raw bytes only)
+        k, y = piece.rs.feed(mseed.decode_samples(rec))
+        self._out(s, sid, piece, k, y, now, final=False)
+
+    def _end_piece(self, s, sid, piece, now):
+        k, y = piece.rs.finish()
+        self._out(s, sid, piece, k, y, now, final=True)
+        lst = s.pieces.get(sid) or []
+        if piece in lst:
+            lst.remove(piece)
+        if not lst:
+            s.pieces.pop(sid, None)
+
+    def _finish_runs(self, s, now):
+        for sid, lst in list(s.pieces.items()):
+            for piece in list(lst):
+                self._end_piece(s, sid, piece, now)
+
+    def _out(self, s, sid, piece, k, y, now, final):
+        """Add resampled samples (sample j at (k + j) / rate) to the run's waiting ones and write
+        those that are ready: whole records once OUT_BATCH are waiting, everything at the end of a
+        file period, after OUT_FLUSH s and when the run ends."""
+        if y is not None and len(y):
+            if piece.k is None or not piece.y:
+                piece.k, piece.y = k, [np.asarray(y)]
+            else:
+                piece.y.append(np.asarray(y))
+        if not piece.y:
+            return
+        y = np.concatenate(piece.y) if len(piece.y) > 1 else piece.y[0]
+        rate = s.custom
+        while y.size:
+            t0 = piece.k / rate
+            boundary = period_start(t0, s.file_minutes) + s.file_minutes * 60
+            n_b = int(np.ceil(boundary * rate - RATE_EPS)) - piece.k     # samples before the boundary
+            if 0 < n_b < y.size:
+                part, everything = y[:n_b], True
+            elif final or y.size / rate >= OUT_FLUSH or now - piece.since >= OUT_FLUSH:
+                part, everything = y, True
+            elif y.size >= OUT_BATCH:
+                part, everything = y, False
+            else:
+                break
+            used = self._write_resampled(s, sid, piece.k, part, rate, now, everything)
+            if not used:
+                break
+            piece.k += used
+            piece.since = now
+            y = y[used:]
+        piece.y = [y] if y.size else []
+
+    def _write_resampled(self, s, sid, k, values, rate, now, everything):
+        """Encode resampled samples (the first at k / rate) as Steim2 records and write them;
+        everything=False keeps the last, not yet full record's samples for later. Returns the
+        number of samples used (written or skipped)."""
+        n = len(values)
+        cov = self._covered.setdefault((s.folder, sid, round(rate, 6)), [])
+        for a, b in cov:
+            if a <= k < b:
+                return min(n, b - k)      # written already (another recording here, or before a restart)
+        nxt = min((a for a, _b in cov if a > k), default=None)
+        if nxt is not None and nxt < k + n:
+            values = values[:nxt - k]     # only up to what is written already: this part completely
+            everything = True
+        counts = to_counts(values)
+        net, sta, loc, cha = sid.split(".")
+        rfac, rmul = mseed.seed_rate(rate)
+        seq = s.out_seq.get(sid, 1)
+        data, _nxt = mseed.encode_segment(net, sta, loc, cha, rfac, rmul, k / rate, counts.tolist(),
+                                          seq_start=seq)
+        recs = [data[i:i + 512] for i in range(0, len(data), 512)]
+        if not everything:
+            if len(recs) < 2:
+                return 0
+            recs = recs[:-1]                 # the last record may not be full: its samples wait
+        items, pos = [], k
+        for raw in recs:
+            ns = int.from_bytes(raw[30:32], "big")
+            items.append((file_path(s.folder, sid, pos / rate, s.file_minutes, s.layout), raw))
+            pos += ns
+        s.out_seq[sid] = seq + len(recs)
+        s.out_end[sid] = max(s.out_end.get(sid, 0.0), pos / rate)
+        _cover_add(cov, k, pos)
+        self._write(s, items, now)
+        return pos - k
 
     def _write(self, s, items, now):
         """Append items [(path, raw)] after any still pending ones (oldest first). On a write
@@ -570,6 +787,12 @@ class RecordingManager:
                         s.silent.add(station)
                         self._rec_log(s, f"{station}: stream silent for > {SILENT_AFTER / 60:.0f} min "
                                          f"(last data received {_both_times(t)})")
+                for sid, lst in list(s.pieces.items()):
+                    for piece in list(lst):
+                        if now - piece.used > max(RESAMPLE_IDLE, 3 * piece.span):
+                            self._end_piece(s, sid, piece, now)      # not continued: finished
+                        else:
+                            self._out(s, sid, piece, piece.k, None, now, final=False)
                 if s.pending:
                     self._retry_pending(s)
             if now - self._disk_checked >= DISK_CHECK_EVERY:

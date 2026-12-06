@@ -825,8 +825,9 @@ def test_data_server_window(qapp, window, tmp_path):
         window._update_status(window.engine.status(), [])
         assert "Data server :1567 - 1 client" in window.st["gcf_server"].text()
         # the SeedLink tab: on by default (port 18000), its clients and what they asked for
-        assert dlg.tabs.count() == 3 and "SeedLink" in dlg.tabs.tabText(2)      # Send, Receive (2.5.0), SeedLink
-        assert dlg.tabs.tabText(0).startswith("Send") and dlg.tabs.tabText(1).startswith("Receive")
+        # (2.7.0: two tabs - receiving moved to the Sources panel)
+        assert [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())] == ["Send - GCF over UDP",
+                                                                         "Send - SeedLink over TCP"]
         assert dlg.sl_enabled.isChecked() and dlg.sl_port.text() == "18000"
         assert "Server active on TCP port 18000 - 1 client" in dlg.sl_state.text()
         assert dlg.sl_clients.item(0, 0).text() == "127.0.0.1:50555" and dlg.sl_clients.item(0, 3).text() == "99"
@@ -840,7 +841,7 @@ def test_data_server_window(qapp, window, tmp_path):
         # a wrong SeedLink port shows its tab and says why; nothing is saved
         dlg.tabs.setCurrentIndex(0)
         dlg.sl_port.setText("58772")                      # the Gecko receiver's port
-        assert not dlg.apply() and dlg.tabs.currentIndex() == 2 and "Gecko" in dlg.error.text()
+        assert not dlg.apply() and dlg.tabs.currentIndex() == 1 and "Gecko" in dlg.error.text()
         dlg.sl_port.setText("abc")
         assert not dlg.apply() and "not a number" in dlg.error.text()
         assert window.config.get("seedlink_server")["port"] == 18000
@@ -946,9 +947,17 @@ def test_data_server_send_to_a_computer_added_by_hand(qapp, window):
         assert dlg.clients.item(dlg.clients.selectionModel().selectedRows()[0].row(), 0).text() == "10.8.0.50:1600"
         assert dlg.remove_client() and "removed" in dlg.add_note.text()
         assert window.config.get("gcf_server")["clients"] == ["192.168.1.20:1567"]
-        # the SeedLink tab says why it has no Add
-        assert "SeedLink cannot send to a computer that did not ask" in " ".join(
-            w.text() for w in dlg.tabs.widget(2).findChildren(type(dlg.clients_hint)))
+        # 2.7.0: the SeedLink port is refused here (that is the SeedLink tab's job)
+        dlg.add_ip.setText("10.8.0.22")
+        dlg.add_port.setText("18000")
+        assert not dlg.add_client() and "SeedLink port" in dlg.error.text() and "SeedLink over TCP" in dlg.error.text()
+        dlg.add_port.setText("")
+        dlg.add_ip.setText("")
+        window.config.update_section("gcf_server", {"clients": ["192.168.1.20:1567", "10.8.0.22:18000"]})
+        dlg.refresh()
+        rows = {dlg.clients.item(r, 0).text(): dlg.clients.item(r, 4).text() for r in range(dlg.clients.rowCount())}
+        assert "SeedLink port" in rows["10.8.0.22:18000"]
+        window.config.update_section("gcf_server", {"clients": ["192.168.1.20:1567"]})
         dlg.tabs.setCurrentIndex(0)
         dlg.resize(820, 760)
         dlg.show()
@@ -968,108 +977,68 @@ def test_data_server_send_to_a_computer_added_by_hand(qapp, window):
         dlg.close()
 
 
-def test_data_server_receive_from_another_seismoverse(qapp, window):
-    """2.5.0, Receive tab: switch receiving on (saved, applied), ask a computer for its data
-    (saved at once; while receiving is off it offers to switch it on), Edit / Remove only for
-    computers this PC asks, the computers that send without asking listed by themselves; the
-    status bar and the Sources panel show the data from other computers."""
-    from seiszone.ui.server_window import TAB_RECEIVE
+def test_data_server_sends_seedlink_to_a_computer(qapp, window):
+    """2.7.0 (the user: "there are no options to add devices / IP on the SeedLink over TCP menu"):
+    the SeedLink tab has Send to a computer - Add / Edit / Remove, saved at once and applied -
+    and lists what each computer answers; GCF to another computer at the same time is fine."""
+    from seiszone.ui.server_window import TAB_SEEDLINK
     dlg = window.open_data_server()
     try:
-        assert dlg.tabs.tabText(TAB_RECEIVE) == "Receive - GCF over UDP"
-        assert not dlg.rx_enabled.isChecked() and dlg.rx_port.text() == "1567"
-        assert dlg.rx_state.text() == "Receiving is off." and dlg.rx_computers.rowCount() == 0
-        how = dlg.rx_how.text()
-        assert "Send to a computer" in how and "Ask a computer for its data" in how and ":1567" in how
-        assert [dlg.rx_computers.horizontalHeaderItem(k).text() for k in range(dlg.rx_computers.columnCount())] == [
-            "Computer", "How", "State", "Stations", "Channels", "Blocks", "Last data"]
-        # wrong input says why, on this tab
-        dlg.tabs.setCurrentIndex(0)
-        for ip, port, says in (("", "", "Type the other computer's IP address"),
-                               ("pc-2", "", "is not an IP address"),
-                               ("192.168.0.199", "70000", "from 1 to 65535")):
-            dlg.ask_ip.setText(ip)
-            dlg.ask_port.setText(port)
-            assert not dlg.add_server() and says in dlg.error.text() and dlg.tabs.currentIndex() == TAB_RECEIVE
-        if dlg._ips:                                          # this PC's own address is refused
-            dlg.ask_ip.setText(dlg._ips[0])
-            dlg.ask_port.setText("")
-            assert not dlg.add_server() and "is this PC" in dlg.error.text()
-        # receiving is off: it offers to switch it on; "No": saved and listed, it waits
-        asked = []
-        dlg.ask_receive_on = lambda key: asked.append(key) or False
+        dlg.tabs.setCurrentIndex(TAB_SEEDLINK)
+        assert dlg.sl_add_port.placeholderText() == "18000"
+        assert [dlg.sl_sends.horizontalHeaderItem(k).text() for k in range(dlg.sl_sends.columnCount())] == [
+            "Computer", "Name", "State", "Packets sent", "Sending since"]
+        for ip, port, says in (("", "", "Type the other computer's IP address"), ("pc", "", "is not an IP address"),
+                               ("192.168.1.20", "70000", "from 1 to 65535"),
+                               ("255.255.255.255", "", "sends to everybody")):
+            dlg.sl_add_ip.setText(ip)
+            dlg.sl_add_port.setText(port)
+            assert not dlg.add_sl_client() and says in dlg.error.text(), ip
         calls = len(window.engine.calls)
-        dlg.ask_ip.setText("192.168.0.199")
-        dlg.ask_port.setText("")
-        assert dlg.add_server() and asked == ["192.168.0.199:1567"]
-        assert window.config.get("gcf_client")["servers"] == ["192.168.0.199:1567"]
+        dlg.sl_add_ip.setText("192.168.1.30")
+        dlg.sl_add_port.setText("")
+        assert dlg.add_sl_client() and "connects to it and sends all data" in dlg.sl_add_note.text()
+        assert window.config.get("seedlink_server")["clients"] == ["192.168.1.30:18000"]
         assert ("apply_settings",) in window.engine.calls[calls:]
-        assert not dlg.rx_enabled.isChecked() and "once receiving is on" in dlg.ask_note.text()
+        dlg.sl_add_ip.setText("192.168.1.30")
+        assert not dlg.add_sl_client() and "already in the list" in dlg.error.text()
         dlg.refresh()
-        assert "Receiving is off, so the 1 computer below is not asked" in dlg.rx_state.text()
-        row = [dlg.rx_computers.item(0, k).text() for k in range(7)]
-        assert row[:3] == ["192.168.0.199:1567", "asked by this PC", "waiting: receiving is off"]
-        dlg.ask_ip.setText("192.168.0.199:1567")
-        assert not dlg.add_server() and "already in the list" in dlg.error.text()
-        # Edit / Remove the computer asked
-        dlg.rx_computers.selectRow(0)
-        assert not dlg.edit_server("pc-2") and "is not an IP address" in dlg.error.text()
-        assert dlg.edit_server("192.168.0.198:1568") and "changed to 192.168.0.198:1568" in dlg.ask_note.text()
-        assert window.config.get("gcf_client")["servers"] == ["192.168.0.198:1568"]
-        dlg.refresh()
-        dlg.rx_computers.selectRow(0)
-        assert dlg.remove_server() and "told to stop sending" in dlg.ask_note.text()
-        assert window.config.get("gcf_client")["servers"] == []
-        dlg.rx_computers.clearSelection()
-        assert not dlg.remove_server() and "Select a computer" in dlg.error.text()
-        # a wrong port is not saved; the right one is, with receiving on
-        dlg.rx_enabled.setChecked(True)
-        dlg.rx_port.setText("0")
-        assert not dlg.apply() and dlg.tabs.currentIndex() == TAB_RECEIVE and "1 to 65535" in dlg.error.text()
-        dlg.rx_port.setText("1567")
+        assert dlg.sl_sends.rowCount() == 1
+        assert [dlg.sl_sends.item(0, k).text() for k in range(4)] == [
+            "192.168.1.30:18000", "PC-3", "sending - to SeismoVerse on PC-3", "555"]
+        # Apply keeps the list; GCF to another computer at the same time
+        dlg.enabled.setChecked(True)
+        dlg.add_ip.setText("192.168.1.40")
+        assert dlg.add_client()
         assert dlg.apply()
-        assert window.config.get("gcf_client") == {"enabled": True, "bind": "0.0.0.0", "port": 1567, "servers": []}
-        # asked while receiving is on: no question
-        dlg.ask_receive_on = lambda key: pytest.fail("asked although receiving is on")
-        dlg.ask_ip.setText("192.168.0.113")
-        assert dlg.add_server() and "asks it for its data now" in dlg.ask_note.text()
+        assert window.config.get("seedlink_server")["clients"] == ["192.168.1.30:18000"]
+        assert window.config.get("gcf_server")["clients"] == ["192.168.1.40:1567"]
+        # Edit and Remove the selected computer
         dlg.refresh()
-        assert "Receiving on UDP port 1567 - 1 computer sending, 9876 blocks received" in dlg.rx_state.text()
-        rows = {dlg.rx_computers.item(r, 0).text(): [dlg.rx_computers.item(r, k).text() for k in range(1, 7)]
-                for r in range(dlg.rx_computers.rowCount())}
-        assert rows["192.168.0.113:1567"][:2] == ["asked by this PC", "receiving"]
-        assert rows["192.168.0.199:1567"][:5] == ["sends without asking", "receiving", "KA.KAND (KANGSABATI DOWN)",
-                                                  "6", "9876"]
-        assert "Data from 192.168.0.199" in dlg.rx_control.toPlainText()
-        # one that sends without asking cannot be removed here
-        dlg.rx_computers.selectRow([dlg.rx_computers.item(r, 0).text()
-                                    for r in range(dlg.rx_computers.rowCount())].index("192.168.0.199:1567"))
-        assert not dlg.remove_server() and "Send to a computer" in dlg.error.text()
-        assert not dlg.edit_server("10.0.0.1") and "sends without being asked" in dlg.error.text()
-        # the status bar and the Sources panel
-        window._update_status(window.engine.status(), [])
-        assert window.st["gcf_client"].text() == "Receive :1567 - 1 computer"
-        window.sources.refresh()
-        tree = window.sources.tree
-        top = {tree.topLevelItem(i).text(0): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())}
-        net = top["Receive :1567"]
-        assert net.text(3) == "listening" and net.childCount() == 1
-        assert net.child(0).text(0) == "192.168.0.199  KA.KAND" and net.child(0).text(3) == "receiving"
-        title, data = window.sources.properties(key=("net",))
-        assert title == "Data from other computers" and data["port"] == 1567
-        dlg.tabs.setCurrentIndex(TAB_RECEIVE)
+        dlg.sl_sends.selectRow(0)
+        assert not dlg.edit_sl_client("pc") and "is not an IP address" in dlg.error.text()
+        assert dlg.edit_sl_client("192.168.1.31:18001") and "changed to 192.168.1.31:18001" in dlg.sl_add_note.text()
+        assert window.config.get("seedlink_server")["clients"] == ["192.168.1.31:18001"]
+        dlg.refresh()
+        dlg.sl_sends.clearSelection()
+        assert not dlg.remove_sl_client() and "Select a computer" in dlg.error.text()
+        dlg.sl_sends.selectRow(0)
+        dlg.refresh()                                       # the selection survives a refresh
+        assert dlg.remove_sl_client() and "drops this PC's channels" in dlg.sl_add_note.text()
+        assert window.config.get("seedlink_server")["clients"] == []
+        labels = " ".join(w.text() for w in dlg.tabs.widget(TAB_SEEDLINK).findChildren(QLabel))
+        assert "Clients (programs that connect by themselves)" in labels and "Computers this PC sends to" in labels
+        dlg.sl_add_ip.setText("192.168.1.30")
+        assert dlg.add_sl_client()
         dlg.resize(820, 760)
         dlg.show()
         pump(qapp, 0.3)
         os.makedirs(SCREENS, exist_ok=True)
-        assert dlg.grab().save(os.path.join(SCREENS, "data_server_receive.png"))
-        # switched off: the row leaves the Sources panel
-        dlg.rx_enabled.setChecked(False)
-        assert dlg.apply()
-        window.sources.refresh()
-        assert "Receive :1567" not in [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+        assert dlg.grab().save(os.path.join(SCREENS, "data_server_seedlink_send.png"))
     finally:
         dlg.close()
+    window.config.update_section("seedlink_server", {"clients": []})
+    window.config.update_section("gcf_server", {"enabled": False, "clients": []})
 
 
 def test_data_server_finds_pcs_refuses_the_router_and_asks_the_user(qapp, window):
@@ -1078,20 +1047,20 @@ def test_data_server_finds_pcs_refuses_the_router_and_asks_the_user(qapp, window
     SeismoVerse PCs and one click sends to / asks one; another PC's request becomes a question,
     and Yes switches Receive on."""
     from PySide6.QtWidgets import QMessageBox
-    from seiszone.ui.server_window import TAB_RECEIVE
+    from seiszone.ui.server_window import TAB_SEEDLINK
     dlg = window.open_data_server()
     try:
         dlg._nets, dlg._routers, dlg._ips = [("192.168.1.102", "255.255.255.0")], ["192.168.1.1"], ["192.168.1.102"]
         dlg.ask_switch_on = lambda key: False
-        dlg.ask_receive_on = lambda key: False
         dlg.add_ip.setText("192.168.1.1")
         dlg.add_port.setText("")
         assert not dlg.add_client() and "router" in dlg.error.text() and "Find SeismoVerse PCs" in dlg.error.text()
-        dlg.ask_ip.setText("192.168.1.1")
-        assert not dlg.add_server() and "router" in dlg.error.text() and dlg.tabs.currentIndex() == TAB_RECEIVE
-        dlg.ask_ip.setText("192.168.1.102")
-        assert not dlg.add_server() and "this PC" in dlg.error.text()
-        assert not window.config.get("gcf_server").get("clients") and not window.config.get("gcf_client").get("servers")
+        dlg.sl_add_ip.setText("192.168.1.1")
+        assert not dlg.add_sl_client() and "router" in dlg.error.text() and dlg.tabs.currentIndex() == TAB_SEEDLINK
+        dlg.sl_add_ip.setText("192.168.1.102")
+        assert not dlg.add_sl_client() and "this PC" in dlg.error.text()
+        assert not window.config.get("gcf_server").get("clients")
+        assert not window.config.get("seedlink_server").get("clients")
         # a router already in the list (added with 2.5.0) says so in Clients
         window.config.update_section("gcf_server", {"enabled": True, "clients": ["192.168.1.1:1567"]})
         dlg.refresh()
@@ -1103,18 +1072,22 @@ def test_data_server_finds_pcs_refuses_the_router_and_asks_the_user(qapp, window
                "receive": False, "send_port": 1567, "receive_port": 1569, "stations": [], "channels": 0}
         dlg.send_find.find(results=[pc2])
         assert dlg.send_find.table.rowCount() == 1 and dlg.send_find.table.item(0, 1).text() == "PC-2"
-        assert dlg.send_find.table.item(0, 3).text() == "off" and "1 SeismoVerse PC found" in dlg.send_find.state.text()
+        assert dlg.send_find.table.item(0, 3).text() == "off (it is asked)"
+        assert "1 SeismoVerse PC found" in dlg.send_find.state.text()
         dlg.send_find.use()
         assert window.config.get("gcf_server")["clients"] == ["192.168.1.103:1569"]
         assert "is asked to switch it on" in dlg.add_note.text()
         dlg.send_find.find(results=[])
         assert "No SeismoVerse PC answered" in dlg.send_find.state.text() and dlg.send_find.table.isHidden()
-        # Find (Receive tab): ask the selected one for its data, on its Send port
-        pc3 = dict(pc2, ip="192.168.1.104", name="PC-3", send=True, send_port=1568, stations=["KA.KAND"])
-        dlg.rx_find.find(results=[pc3])
-        assert dlg.rx_find.table.item(0, 2).text() == "on (port 1568)" and dlg.rx_find.table.item(0, 4).text() == "KA.KAND"
-        dlg.rx_find.use()
-        assert window.config.get("gcf_client")["servers"] == ["192.168.1.104:1568"]
+        # Find (SeedLink tab, 2.7.0): send SeedLink to the selected one, on its SeedLink port
+        pc3 = dict(pc2, ip="192.168.1.104", name="PC-3", seedlink_in=False, seedlink_port=18001, stations=["KA.KAND"])
+        dlg.sl_find.find(results=[pc3])
+        assert [dlg.sl_find.table.horizontalHeaderItem(k).text() for k in range(4)] == [
+            "Computer", "Name", "Receive SeedLink", "Stations"]
+        assert dlg.sl_find.table.item(0, 2).text() == "off (it is asked)" and dlg.sl_find.table.item(0, 3).text() == "KA.KAND"
+        dlg.sl_find.use()
+        assert window.config.get("seedlink_server")["clients"] == ["192.168.1.104:18001"]
+        assert "is asked to receive it" in dlg.sl_add_note.text()
     finally:
         dlg.close()
     # another PC asks this one to switch its Receive on: one question at a time, Yes switches it on
@@ -1124,6 +1097,7 @@ def test_data_server_finds_pcs_refuses_the_router_and_asks_the_user(qapp, window
     window._update_status(window.engine.status(), [])
     box = window.invite_box
     assert box is not None and "PC-1 (192.168.1.102)" in box.text() and "Receive it?" in box.text()
+    assert "Sources > Receive GCF" in box.text()
     assert box.textFormat() == Qt.PlainText and box.defaultButton() is box.button(QMessageBox.No)
     window._update_status(window.engine.status(), [])
     assert window.invite_box is box
@@ -1136,6 +1110,13 @@ def test_data_server_finds_pcs_refuses_the_router_and_asks_the_user(qapp, window
     assert "Send it?" in window.invite_box.text()
     window.invite_box.button(QMessageBox.No).click()
     assert ("answer_invite", 8, False) in window.engine.calls
+    window.engine.invites = [{"id": 9, "ip": "192.168.1.105", "want": "seedlink", "name": "PC-4", "version": "2.7.0",
+                              "port": 18000, "time": 0}]
+    window._update_status(window.engine.status(), [])
+    text = window.invite_box.text()
+    assert "PC-4 (192.168.1.105)" in text and "SeedLink over TCP" in text and "Sources > Receive SeedLink" in text
+    window.invite_box.button(QMessageBox.No).click()
+    assert ("answer_invite", 9, False) in window.engine.calls
 
 
 # --------------------------------------------------------------------------------------------

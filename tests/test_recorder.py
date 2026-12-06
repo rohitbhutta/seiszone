@@ -512,6 +512,118 @@ def test_sample_rates_of_a_recording(tmp_path):
             mgr2.start("bad", every, rates=bad)
     rid = mgr2.start("chosen", every, sids=["WB.KUM.0J.HNZ"], rates={"mode": "low", "limit": 20})
     assert next(s for s in mgr2.sessions() if s["id"] == rid)["rates"] is None   # the channels decide
-    assert recorder.rates_text(None) == "all sample rates"
+    assert recorder.rates_text(None) == "original sample rate"
     assert recorder.rates_text({"mode": "low", "limit": 20.0}) == "below 20 sps"
     mgr2.close()
+
+
+def _signal(sid, start, seconds, rate):
+    """A 1 Hz sine of 1000 counts plus 300 counts at 80 Hz (above the Nyquist frequency of 50 sps)."""
+    t = start + np.arange(int(seconds * rate)) / rate
+    y = np.rint(1000 * np.sin(2 * np.pi * t) + 300 * np.sin(2 * np.pi * 80 * t)).astype(int)
+    net, sta, loc, cha = sid.split(".")
+    return mseed.encode_records(net, sta, loc, cha, rate, start, y)
+
+
+def _read(folder, code):
+    data = b""
+    for path in all_files(folder):
+        if os.path.basename(path).startswith(code):
+            with open(os.path.join(folder, path), "rb") as fh:
+                data += fh.read()
+    recs = sorted(mseed.iter_records(data, check=True), key=lambda r: r.start)
+    return recs
+
+
+def test_custom_sample_rate(tmp_path):
+    """2.7.0, Recordings > Sample rate > Custom: faster channels are filtered and resampled down
+    (no aliasing, the samples on the clock grid), into "<folder>/<rate> sps"; a channel at that
+    rate or slower is written as it came (a rate is never raised); a restart does not write the
+    same minutes twice."""
+    hub, state, mgr = make(tmp_path)
+    folder = str(tmp_path / "rec")
+    rid = mgr.start("fifty", folder, rates={"mode": "custom", "rate": 50})
+    s = next(x for x in mgr.sessions() if x["id"] == rid)
+    out = os.path.join(folder, "50 sps")
+    assert s["folder"] == out and s["rates"] == {"mode": "custom", "rate": 50.0}
+    assert recorder.rates_text(s["rates"]) == "resampled to 50 sps"
+    t0 = HOUR - 300 + 0.0025                           # off the 50 sps grid, crosses the hour
+    feed(hub, _signal("WB.KUM.0J.HNZ", t0, 600, 200.0))
+    feed(hub, _signal("WB.KUM.0J.BHZ", t0, 600, 10.0))   # slower than 50 sps
+    feed(hub, _signal("WB.KUM.0J.SHZ", t0, 600, 50.0))   # exactly 50 sps
+    mgr.stop(rid)
+    hz = _read(out, "WB.KUM.0J.HNZ")
+    assert {r.rate for r in hz} == {50.0}
+    assert all(abs(a.end - b.start) < 1e-4 for a, b in zip(hz, hz[1:]))           # one contiguous run
+    assert all(abs(r.start * 50 - round(r.start * 50)) < 1e-3 for r in hz)        # on the 50 sps grid
+    y = np.concatenate([r.samples for r in hz])
+    t = hz[0].start + np.arange(y.size) / 50
+    assert abs(t[0] - t0) < 0.02 and abs(t[-1] - (t0 + 600)) < 0.05
+    inner = slice(50, -50)
+    assert np.abs(y[inner] - 1000 * np.sin(2 * np.pi * t[inner])).max() < 3   # 80 Hz gone, 1 Hz kept
+    files = [os.path.basename(p) for p in all_files(out) if "HNZ" in p]
+    assert len(files) == 2                                 # split at the hour like the original
+    assert [r.rate for r in _read(out, "WB.KUM.0J.BHZ")][:1] == [10.0]
+    shz = _read(out, "WB.KUM.0J.SHZ")
+    assert b"".join(r.raw for r in shz) == b"".join(r.raw for r in _signal("WB.KUM.0J.SHZ", t0, 600, 50.0))
+    log_text = rec_log(out)
+    assert "resampled to 50 sps" in log_text and "less than the custom 50 sps" in log_text
+    # a restart: the minutes the last run wrote are not written again
+    hub2, state2 = DataHub(), State(state.path)
+    mgr2 = RecordingManager(hub2, state2, str(tmp_path / "default"), background=False)
+    rid2 = mgr2.start("again", folder, rates={"mode": "custom", "rate": 50})
+    del rid2
+    mgr2.close()
+    for bad in ({"mode": "custom", "rate": 0}, {"mode": "custom", "rate": "x"}, {"mode": "custom", "rate": 9000}):
+        with pytest.raises(ValueError):
+            recorder.normal_rates(bad)
+    # chosen channels at a custom rate: the rate is kept
+    hub3, state3, mgr3 = make(tmp_path, "s3.json")
+    rid3 = mgr3.start("some", str(tmp_path / "rec3"), sids=["WB.KUM.0J.HNZ"], rates={"mode": "custom", "rate": 20})
+    assert next(x for x in mgr3.sessions() if x["id"] == rid3)["rates"] == {"mode": "custom", "rate": 20.0}
+    mgr3.close()
+
+
+def test_custom_rate_after_a_restart_writes_nothing_twice(tmp_path):
+    hub, state, mgr = make(tmp_path)
+    folder = str(tmp_path / "rec")
+    mgr.start("fifty", folder, rates={"mode": "custom", "rate": 50})
+    recs = _signal("WB.KUM.0J.HNZ", HOUR + 10, 120, 200.0)
+    feed(hub, recs[:len(recs) // 2])
+    mgr.close()                                           # SeismoVerse closes: the run is written
+    out = os.path.join(folder, "50 sps")
+    first = _read(out, "WB.KUM.0J.HNZ")
+    end = first[-1].end
+    hub2 = DataHub()
+    mgr2 = RecordingManager(hub2, State(state.path), str(tmp_path / "default"), background=False)
+    feed(hub2, recs[len(recs) // 2 - 3:])                 # a few records come again after the restart
+    mgr2.close()
+    allr = _read(out, "WB.KUM.0J.HNZ")
+    idx = np.round(np.concatenate([r.start + np.arange(r.nsamp) / 50 for r in allr]) * 50).astype(np.int64)
+    assert len(np.unique(idx)) == idx.size                       # no sample written twice
+    assert np.all(np.diff(np.sort(idx)) == 1)                    # and none missing where the runs meet
+    assert allr[-1].end > end + 50
+
+
+def test_custom_rate_runs_meet_without_a_hole_and_two_recordings_write_once(tmp_path):
+    """Review of 2.7.0: a channel whose run is ended (a gap, idle) and goes on, off the 50 sps grid,
+    loses no sample where the runs meet; two recordings at 50 sps into one folder write each
+    sample once."""
+    hub, state, mgr = make(tmp_path)
+    folder = str(tmp_path / "rec")
+    a = mgr.start("all", folder, rates={"mode": "custom", "rate": 50})
+    b = mgr.start("kum", folder, sids=["WB.KUM.0J.HNZ"], rates={"mode": "custom", "rate": 50})
+    recs = _signal("WB.KUM.0J.HNZ", HOUR + 10.0025, 120, 200.0)
+    half = len(recs) // 2
+    feed(hub, recs[:half])
+    s = next(x for x in mgr._sessions if x.id == a)
+    for sid, lst in list(s.pieces.items()):              # the run ends (as after idle), then goes on
+        for piece in list(lst):
+            mgr._end_piece(s, sid, piece, time.time())
+    feed(hub, recs[half:])
+    mgr.stop(a)
+    mgr.stop(b)
+    allr = _read(os.path.join(folder, "50 sps"), "WB.KUM.0J.HNZ")
+    idx = np.round(np.concatenate([r.start + np.arange(r.nsamp) / 50 for r in allr]) * 50).astype(np.int64)
+    assert len(np.unique(idx)) == idx.size and np.all(np.diff(np.sort(idx)) == 1)
+    assert abs(idx.size - 120 * 50) <= 1

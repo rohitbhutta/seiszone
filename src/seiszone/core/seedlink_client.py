@@ -511,7 +511,16 @@ class SeedLinkClient(Link):
                     continue
                 if rest < 200:
                     break
-            elif rest < 5 and any(t.startswith(bytes(buf[pos:])) for t in (b"SL", b"OK", b"ERROR")):
+            elif buf.startswith(b"SVBYE", pos):
+                # a SeismoVerse that sends to this PC over a connection it opened ends it
+                # (core/seedlink_push.py); a SeedLink server never sends this
+                nl = buf.find(b"\n", pos, pos + 64)
+                if nl < 0 and rest < 64:
+                    break
+                self._sender_bye()           # PushedLink: raises, the connection ends
+                pos = nl + 1 if nl >= 0 else pos + 5
+                continue
+            elif rest < 5 and any(t.startswith(bytes(buf[pos:])) for t in (b"SL", b"OK", b"ERROR", b"SVBYE")):
                 break   # the beginning of a packet or reply; the rest is on its way
             nxt = buf.find(b"SL", pos + 1)
             end = nxt if nxt >= 0 else (n - 1 if buf.endswith(b"S") else n)
@@ -521,6 +530,11 @@ class SeedLinkClient(Link):
             self.garbage += end - pos
             pos = end
         del buf[:pos]
+
+    def _sender_bye(self):
+        """SVBYE from the other end: only a connection another SeismoVerse opened to send its
+        data has it (core/seedlink_push.PushedLink ends there); elsewhere it is skipped."""
+        log.debug("SeedLink %s: SVBYE from %s ignored", self.name, self.address)
 
     def _text(self, line, writer):
         if line.upper().startswith("ERROR") and self._uni_retry:

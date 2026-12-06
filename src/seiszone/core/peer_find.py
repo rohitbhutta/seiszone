@@ -19,6 +19,16 @@ computers it asks, use their own socket (core/gcf_server.py, core/gcf_receiver.p
 window says what is at that address: SeismoVerse that receives, one whose Receive is off, or
 nothing (a wrong address such as the router - the user's case on 2026-12-06).
 
+    a PC that stops a link -> the other PC's find port (and the GCF port of a GCF link)
+        SVBYE {"role": "sender" | "receiver", "what": "gcf" | "seedlink", "name", "version", "port"}
+        role "sender": the sending PC's user removed this PC from its list - the receiving PC drops
+        that computer and its channels; role "receiver": the receiving PC's user removed the sending
+        PC (Sources > Remove) - the sending PC takes it out of its "Send to a computer" list
+        (2.7.0: removing a link on either PC ends it on both).
+
+The answer to SVFIND is made for the PC that asks (about(ip)): a PC whose data this PC has
+removed is told "receive": false, so it asks this PC's user again instead of sending to nothing.
+
 The GCF server and receiver answer SVFIND on the GCF port too (older finders, 2.6.0 betas).
 Broadcasts reach the computers of the same network only (a router does not pass them); a PC
 behind a router can still be typed by its address.
@@ -38,6 +48,10 @@ log = logging.getLogger("seiszone")
 FIND = b"SVFIND"
 HERE = b"SVHERE "
 INVITE = b"SVINVITE "
+BYE = b"SVBYE "
+ROLES = ("sender", "receiver")
+WHATS = ("gcf", "seedlink")
+WANTS = ("receive", "send", "seedlink")
 FIND_PORT = 15670          # every SeismoVerse answers here (config["find"]["port"])
 FIND_SECONDS = 2.0
 MAX_STATIONS = 40          # stations listed in an answer (a datagram stays small)
@@ -47,6 +61,13 @@ DECLINE_KEEP = 1800.0      # s: after the user's No, the same request from that 
 
 NAME_MAX = 64
 _NAME_BAD = re.compile(r"[^\w .\-]")
+_ID_OK = re.compile(r"^[0-9a-f]{4,32}$")
+
+
+def clean_id(text):
+    """A SeismoVerse's install id from the network (hex), or "" when it is not one."""
+    text = str(text or "").strip().lower()
+    return text if _ID_OK.match(text) else ""
 
 
 def clean_name(text):
@@ -105,7 +126,7 @@ def parse_invite(data):
         info = json.loads(data[len(INVITE):].decode("utf-8"))
     except (ValueError, UnicodeError):
         return None
-    if not isinstance(info, dict) or info.get("app") != "SeismoVerse" or info.get("want") not in ("receive", "send"):
+    if not isinstance(info, dict) or info.get("app") != "SeismoVerse" or info.get("want") not in WANTS:
         return None
     info["name"] = clean_name(info.get("name"))
     info["version"] = clean_name(info.get("version"))[:16]
@@ -118,13 +139,55 @@ def parse_invite(data):
     return info
 
 
-class PeerListener(asyncio.DatagramProtocol):
-    """FIND_PORT of a running SeismoVerse: answers SVFIND with about(), hands SVINVITE to
-    on_invite(addr, info). Nothing else is done with what arrives here."""
+def bye_packet(role, what, about=None, port=0):
+    """This PC ends a link: role "sender" (it stops sending to the other PC) or "receiver" (it
+    no longer takes the other PC's data); what: "gcf" or "seedlink"."""
+    a = dict(about or {})
+    info = {"app": "SeismoVerse", "role": role, "what": what, "name": str(a.get("name") or ""),
+            "version": str(a.get("version") or ""), "id": str(a.get("id") or ""), "port": int(port or 0)}
+    return BYE + json.dumps(info, separators=(",", ":")).encode("utf-8")
 
-    def __init__(self, about, on_invite=None):
+
+def parse_bye(data):
+    data = bytes(data)
+    if not data.startswith(BYE) or len(data) > 1024:
+        return None
+    try:
+        info = json.loads(data[len(BYE):].decode("utf-8"))
+    except (ValueError, UnicodeError):
+        return None
+    if (not isinstance(info, dict) or info.get("app") != "SeismoVerse" or info.get("role") not in ROLES
+            or info.get("what") not in WHATS):
+        return None
+    info["name"] = clean_name(info.get("name"))
+    info["version"] = clean_name(info.get("version"))[:16]
+    info["id"] = clean_id(info.get("id"))
+    try:
+        info["port"] = int(info.get("port") or 0)
+    except (TypeError, ValueError):
+        info["port"] = 0
+    return info
+
+
+def ask_about(about, ip):
+    """about(ip) - what this PC answers to the PC at ip - or about() for an older callback."""
+    if about is None:
+        return {}
+    try:
+        return dict(about(ip))
+    except TypeError:
+        return dict(about())
+
+
+class PeerListener(asyncio.DatagramProtocol):
+    """FIND_PORT of a running SeismoVerse: answers SVFIND with about(ip), hands SVINVITE to
+    on_invite(addr, info) and SVBYE to on_bye(addr, info). Nothing else is done with what
+    arrives here."""
+
+    def __init__(self, about, on_invite=None, on_bye=None):
         self.about = about
         self.on_invite = on_invite
+        self.on_bye = on_bye
         self.transport = None
         self.asked = 0
 
@@ -142,7 +205,7 @@ class PeerListener(asyncio.DatagramProtocol):
         if is_find(data):
             self.asked += 1
             try:
-                info = self.about() if self.about else {}
+                info = ask_about(self.about, addr[0])
             except Exception:  # noqa: BLE001 - an answer never breaks the engine
                 log.exception("the answer to SVFIND could not be made")
                 return
@@ -158,6 +221,13 @@ class PeerListener(asyncio.DatagramProtocol):
                 self.on_invite(addr, info)
             except Exception:  # noqa: BLE001
                 log.exception("a request from %s could not be handled", addr[0])
+            return
+        info = parse_bye(data)
+        if info is not None and self.on_bye is not None:
+            try:
+                self.on_bye(addr, info)
+            except Exception:  # noqa: BLE001
+                log.exception("the end of a link from %s could not be handled", addr[0])
 
     def error_received(self, exc):
         log.debug("find port: %s", exc)
@@ -203,6 +273,8 @@ def find(port=FIND_PORT, timeout=FIND_SECONDS, targets=None, broadcast=True, bin
                                "receive": bool(info.get("receive")),
                                "send_port": _port(info.get("send_port")),
                                "receive_port": _port(info.get("receive_port")),
+                               "seedlink_in": bool(info.get("seedlink_in")),
+                               "seedlink_port": _port(info.get("seedlink_port"), 18000),
                                "stations": list(info["stations"]),
                                "channels": int(info.get("channels") or 0)}
     finally:

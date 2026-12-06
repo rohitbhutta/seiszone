@@ -168,21 +168,42 @@ def find_action(menu, prefix):
     raise AssertionError(f"no menu entry {prefix!r} in {[a.text() for a in menu.actions()]}")
 
 
+def row(panel, name):
+    """The top-level row whose name starts with `name`."""
+    tree = panel.tree
+    for i in range(tree.topLevelItemCount()):
+        if tree.topLevelItem(i).text(0).startswith(name):
+            return tree.topLevelItem(i)
+    raise AssertionError(f"no row {name!r}")
+
+
+def dot(item):
+    """The colour of a row's state dot: "ok" (green) or "danger" (red)."""
+    from seiszone.ui import theme
+    from seiszone.ui.sources_panel import C_STATE
+    rgb = item.icon(C_STATE).pixmap(12, 12).toImage().pixelColor(6, 6).name()
+    return "ok" if rgb == theme.COLORS["ok"].lower() else "danger" if rgb == theme.COLORS["danger"].lower() else rgb
+
+
 def test_sources_panel_lists_sources_gecko_and_server(make_engine):
     from seiszone.ui.sources_panel import C_ADDR, C_KIND, C_LAST, C_NAME, C_PACK, C_STATE, SourcesPanel
     engine = make_engine()
     panel = SourcesPanel(engine, engine.config)
     tree = panel.tree
-    assert tree.topLevelItemCount() == 3
-    src, gecko, server = (tree.topLevelItem(i) for i in range(3))
+    assert [tree.topLevelItem(i).text(C_NAME) for i in range(tree.topLevelItemCount())] == [
+        "KUMARI", "Gecko receiver :58772", "Receive GCF :1567", "Receive SeedLink :18000", "SeedLink server :18000"]
+    src, gecko, server = row(panel, "KUMARI"), row(panel, "Gecko"), row(panel, "SeedLink server")
     assert src.text(C_NAME) == "KUMARI"
     assert src.text(C_ADDR) == "10.8.0.182:18000"
     assert src.text(C_KIND) == "SeedLink"
-    assert src.text(C_STATE) == "receiving"
+    assert src.text(C_STATE) == "Listening" and dot(src) == "ok"          # 2.7.0: green only while data come
     assert src.text(C_PACK) == "1234" and src.text(C_LAST).endswith("ago")
     assert src.childCount() == 1 and src.child(0).text(C_NAME) == "WB.KUM"
     assert src.child(0).text(C_KIND) == "3 ch"
-    assert gecko.text(C_NAME) == "Gecko receiver :58772" and gecko.text(C_STATE) == "listening"
+    assert gecko.text(C_NAME) == "Gecko receiver :58772" and gecko.text(C_STATE) == "Listening"
+    # receiving ports that are off: red, "Stopped"
+    for name in ("Receive GCF", "Receive SeedLink"):
+        assert row(panel, name).text(C_STATE) == "Stopped" and dot(row(panel, name)) == "danger"
     assert gecko.childCount() == 1
     assert gecko.child(0).text(C_NAME) == "0000A1B2  SS.SMR03"
     assert gecko.child(0).text(C_ADDR) == "10.10.100.254:50123" and gecko.child(0).text(C_PACK) == "4567"
@@ -195,6 +216,22 @@ def test_sources_panel_lists_sources_gecko_and_server(make_engine):
     assert panel.selected_source_id() == "fake1"
     panel.refresh()
     assert tree.topLevelItem(0) is src and tree.currentItem() is src.child(0)
+    # data stop coming: red, "No data"
+    old = engine.status
+
+    def silent():
+        st = old()
+        st["sources"]["fake1"].update(state="connecting", last_packet=time.time() - 900)
+        st["gecko"]["links"] = []
+        return st
+    engine.status = silent
+    hub = copy.copy(engine.hub)                  # the shared hub stays as it is for the other tests
+    snap = {k: dict(v, last_arrival=time.time() - 900) for k, v in engine.hub.stats_snapshot().items()}
+    hub.stats_snapshot = lambda: snap
+    engine.hub = hub
+    panel.refresh()
+    assert src.text(C_STATE) == "No data - connecting" and dot(src) == "danger"
+    assert gecko.text(C_STATE) == "No data - no Gecko connected" and dot(gecko) == "danger"
 
 
 def test_sources_panel_context_actions_call_the_engine(make_engine, qapp, monkeypatch):
@@ -212,12 +249,13 @@ def test_sources_panel_context_actions_call_the_engine(make_engine, qapp, monkey
     assert requested == [["WB.KUM.0J.HNE", "WB.KUM.0J.HNN", "WB.KUM.0J.HNZ"]]
     find_action(menu, "Reconnect").trigger()
     assert ("reconnect", "fake1") in engine.calls
-    find_action(menu, "Disable").trigger()
+    assert not find_action(menu, "Listen").isEnabled() and find_action(menu, "Stop").isEnabled()
+    find_action(menu, "Stop").trigger()
     assert ("set_enabled", "fake1", False) in engine.calls
-    assert panel.tree.topLevelItem(0).text(C_STATE) == "disabled"
+    assert panel.tree.topLevelItem(0).text(C_STATE) == "Stopped"
     menu = panel.build_menu(panel.tree.topLevelItem(0))
     assert not find_action(menu, "Reconnect").isEnabled()
-    find_action(menu, "Enable").trigger()
+    find_action(menu, "Listen").trigger()
     assert ("set_enabled", "fake1", True) in engine.calls
 
     title, data = panel.properties("fake1")
@@ -241,8 +279,59 @@ def test_sources_panel_context_actions_call_the_engine(make_engine, qapp, monkey
     monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
     find_action(panel.build_menu(panel.tree.topLevelItem(0)), "Remove").trigger()
     assert ("remove_source", "fake1") in engine.calls
-    assert panel.tree.topLevelItemCount() == 2
+    assert panel.tree.topLevelItemCount() == 4
     assert panel.summary.text() == "0 of 0 sources receiving"
+
+
+def test_sources_panel_receive_rows_listen_stop_and_remove(make_engine, qapp, monkeypatch):
+    """2.7.0: Receive GCF and Receive SeedLink rows with one child per computer that sends here;
+    Listen / Stop switch the selected port; Remove (panel button, menu, toolbar) removes a
+    computer that sends here after asking."""
+    from seiszone.ui.sources_panel import C_STATE, SourcesPanel
+    engine = make_engine()
+    engine.config.update_section("gcf_client", {"enabled": True})
+    engine.config.update_section("seedlink_in", {"enabled": True})
+    panel = SourcesPanel(engine, engine.config)
+    gcf, sl = row(panel, "Receive GCF"), row(panel, "Receive SeedLink")
+    assert gcf.text(C_STATE) == "Listening" and dot(gcf) == "ok"
+    assert gcf.childCount() == 1 and gcf.child(0).text(0) == "192.168.0.199  KA.KAND"
+    assert gcf.child(0).text(C_STATE) == "Listening"
+    assert sl.text(C_STATE) == "Listening" and sl.child(0).text(0) == "192.168.0.150  KA.KDT"
+    # Stop / Listen on a port
+    panel.tree.setCurrentItem(gcf)
+    assert panel.stop_button.isEnabled() and not panel.listen_button.isEnabled()
+    assert not panel.remove_button.isEnabled() and not panel.can_remove()
+    panel.stop_button.click()
+    assert ("set_listening", "gcf_in", False) in engine.calls
+    assert gcf.text(C_STATE) == "Stopped" and dot(gcf) == "danger"
+    assert panel.listen_button.isEnabled() and not panel.stop_button.isEnabled()
+    panel.listen_button.click()
+    assert ("set_listening", "gcf_in", True) in engine.calls and gcf.text(C_STATE) == "Listening"
+    for name, what in (("Gecko", "gecko"), ("SeedLink server", "seedlink_server"), ("Receive SeedLink", "seedlink_in")):
+        panel.tree.setCurrentItem(row(panel, name))
+        assert panel.listen_selected(False) and ("set_listening", what, False) in engine.calls
+        assert row(panel, name).text(C_STATE) == "Stopped"
+        assert panel.listen_selected(True) and ("set_listening", what, True) in engine.calls
+    # Remove a computer that sends here: asked first; No keeps it
+    child = row(panel, "Receive GCF").child(0)
+    panel.tree.setCurrentItem(child)
+    assert panel.can_remove() and panel.remove_button.isEnabled()
+    menu = panel.build_menu(child)
+    assert find_action(menu, "Remove").isEnabled() and find_action(menu, "Stop").isEnabled()
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: asked.append(a[2]) or QMessageBox.No))
+    assert not panel.remove_selected() and not any(c[0] == "remove_peer" for c in engine.calls)
+    assert "192.168.0.199 (GCF over UDP)" in asked[0] and "told to stop sending" in asked[0]
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    assert panel.remove_selected()
+    assert ("remove_peer", "gcf", "192.168.0.199") in engine.calls
+    assert row(panel, "Receive GCF").childCount() == 0
+    panel.tree.setCurrentItem(row(panel, "Receive SeedLink").child(0))
+    find_action(panel.build_menu(panel.tree.currentItem()), "Remove").trigger()
+    assert ("remove_peer", "seedlink", "192.168.0.150") in engine.calls
+    assert row(panel, "Receive SeedLink").childCount() == 0
+    title, data = panel.properties(None, ("slin",))
+    assert title == "Data from other computers (SeedLink)" and data["blocked"] == ["192.168.0.150"]
 
 
 def test_sources_panel_add_button_opens_the_add_dialog(make_engine, qapp, monkeypatch):
@@ -250,14 +339,14 @@ def test_sources_panel_add_button_opens_the_add_dialog(make_engine, qapp, monkey
     engine = make_engine(with_source=False)
     fake_probe(monkeypatch, seedlink_instrument())
     panel = SourcesPanel(engine, engine.config)
-    assert panel.tree.topLevelItemCount() == 2
+    assert panel.tree.topLevelItemCount() == 4
     dlg = panel.add_source("10.8.0.182:18000")
     assert dlg.edit.text() == "10.8.0.182:18000"
     dlg.detect()
     assert wait_for(qapp, lambda: dlg.state == "found")
     dlg.add_button.click()
     pump(qapp)
-    assert panel.tree.topLevelItemCount() == 3
+    assert panel.tree.topLevelItemCount() == 5
     assert panel.selected_source_id() == engine.config.sources()[0]["id"]
 
 
@@ -291,9 +380,10 @@ def test_sources_panel_frees_the_ports_of_the_old_gecko_service(make_engine, qap
     assert opened == []                           # the window is not on screen yet (tray): no question
     panel.show()
     panel.refresh()
-    gecko, server = panel.tree.topLevelItem(1), panel.tree.topLevelItem(2)
-    assert gecko.text(sp.C_STATE) == "error - port 58772 is used by the old Gecko SeedLink service"
-    assert server.text(sp.C_STATE) == "error - port 18010 is used by the old Gecko SeedLink service"
+    gecko, server = row(panel, "Gecko"), row(panel, "SeedLink server")
+    assert gecko.text(sp.C_STATE) == "No data - port 58772 is used by the old Gecko SeedLink service"
+    assert server.text(sp.C_STATE) == "No data - port 18010 is used by the old Gecko SeedLink service"
+    assert dot(gecko) == dot(server) == "danger"
     assert "old Gecko SeedLink service holds this port" in gecko.toolTip(sp.C_NAME)
     assert not panel.old_service_bar.isHidden() and panel.free_button.isEnabled()
     assert "58772 and 18010" in panel.old_service_label.text()
@@ -314,24 +404,25 @@ def test_sources_panel_frees_the_ports_of_the_old_gecko_service(make_engine, qap
     assert len(opened) == 1                       # not asked again in this run
 
     # the context menu of both rows offers it; the user says No to Windows' question first
-    for row in (gecko, server):
-        find_action(panel.build_menu(row), sp.FREE_ACTION_TEXT)
+    for item in (gecko, server):
+        find_action(panel.build_menu(item), sp.FREE_ACTION_TEXT)
     find_action(panel.build_menu(gecko), sp.FREE_ACTION_TEXT).trigger()
-    assert stops == [1] and gecko.text(sp.C_STATE).startswith("error - ")
+    assert stops == [1] and gecko.text(sp.C_STATE).startswith("No data - port")
     assert panel.free_button.isEnabled()
     panel.free_button.click()                     # now permission is given
     assert stops == [1, 1]
-    assert gecko.text(sp.C_STATE) == server.text(sp.C_STATE) == sp.WAITING_TEXT == "Waiting for the port…"
+    assert gecko.text(sp.C_STATE) == server.text(sp.C_STATE) == "No data - " + sp.WAITING_TEXT
+    assert sp.WAITING_TEXT == "Waiting for the port…"
     assert not panel.free_button.isEnabled() and panel.old_service_label.text().startswith(sp.WAITING_TEXT)
     assert not find_action(panel.build_menu(gecko), sp.FREE_ACTION_TEXT).isEnabled()
     assert not panel.free_ports()                 # one stop at a time
     panel.refresh()
-    assert gecko.text(sp.C_STATE) == sp.WAITING_TEXT
+    assert gecko.text(sp.C_STATE) == "No data - " + sp.WAITING_TEXT
 
     # the engine has the ports: back to normal
     held["on"] = False
     panel.refresh()
-    assert gecko.text(sp.C_STATE) == "listening" and server.text(sp.C_STATE) == "listening"
+    assert gecko.text(sp.C_STATE) == "Listening" and server.text(sp.C_STATE) == "Listening"
     assert panel.old_service_bar.isHidden() and panel._freeing is None
     with pytest.raises(AssertionError):
         find_action(panel.build_menu(gecko), sp.FREE_ACTION_TEXT)
@@ -358,12 +449,12 @@ def test_sources_panel_waits_until_the_engine_listens(make_engine, qapp, monkeyp
     held["on"] = False
     engine.status = busy_without_owner
     panel.refresh()
-    assert panel.tree.topLevelItem(1).text(sp.C_STATE) == sp.WAITING_TEXT
-    assert panel.tree.topLevelItem(2).text(sp.C_STATE) == "listening"     # this one has its port
+    assert row(panel, "Gecko").text(sp.C_STATE) == "No data - " + sp.WAITING_TEXT
+    assert row(panel, "SeedLink server").text(sp.C_STATE) == "Listening"     # this one has its port
     assert not panel.old_service_bar.isHidden() and "58772" in panel.old_service_label.text()
     engine.status = base
     panel.refresh()
-    assert panel.tree.topLevelItem(1).text(sp.C_STATE) == "listening" and panel._freeing is None
+    assert row(panel, "Gecko").text(sp.C_STATE) == "Listening" and panel._freeing is None
     assert panel.old_service_bar.isHidden()
 
 
@@ -381,11 +472,11 @@ def test_sources_panel_offer_answered_stop_and_wait_runs_out(make_engine, qapp, 
     pump(qapp)
     assert len(opened) == 1
     {b.text(): b for b in opened[0].buttons()}["Stop old service"].click()
-    assert stops == [1] and panel.tree.topLevelItem(1).text(sp.C_STATE) == sp.WAITING_TEXT
+    assert stops == [1] and row(panel, "Gecko").text(sp.C_STATE) == "No data - " + sp.WAITING_TEXT
     # the port stays held: after FREE_WAIT the error and the button come back
     panel._freeing -= sp.FREE_WAIT + 1
     panel.refresh()
-    assert panel.tree.topLevelItem(1).text(sp.C_STATE).startswith("error - port 58772 is used by the old")
+    assert row(panel, "Gecko").text(sp.C_STATE).startswith("No data - port 58772 is used by the old")
     assert panel.free_button.isEnabled()
     pump(qapp)
     assert len(opened) == 1                       # still only one question per run
@@ -408,10 +499,10 @@ def test_sources_panel_no_offer_for_another_program(make_engine, qapp, monkeypat
     panel.show()                                  # on screen, where the question would be asked
     panel.refresh()
     pump(qapp)
-    assert panel.tree.topLevelItem(1).text(sp.C_STATE) == "error - port 58772 is in use by another program"
+    assert row(panel, "Gecko").text(sp.C_STATE) == "No data - port 58772 is in use by another program"
     assert panel.old_service_bar.isHidden()
     with pytest.raises(AssertionError):
-        find_action(panel.build_menu(panel.tree.topLevelItem(1)), sp.FREE_ACTION_TEXT)
+        find_action(panel.build_menu(row(panel, "Gecko")), sp.FREE_ACTION_TEXT)
     panel.close()
 
 
@@ -678,49 +769,53 @@ def test_record_dialog_start_and_stop(make_engine, qapp, monkeypatch, tmp_path):
 
 
 def test_record_dialog_sample_rates(make_engine, qapp, tmp_path):
-    """2.6.0: the channel list shows each rate; "Sample rates" (all / high from N / low below N /
-    only the rates ticked) is kept by a recording of all channels, and ticks the channels of those
-    rates for a recording of chosen channels."""
+    """2.7.0: Sample rate - only "Original sample rate" and "Custom sample rate". A custom rate
+    above a channel's own rate is said in red, names the channels, and Start recording stays
+    off until the rate is lowered or they are unticked ("Untick them")."""
     from seiszone.ui.record_dialog import RecordDialog
     engine = make_engine()
-    stats = engine.hub.stats_snapshot()
-    rates = {sid: st["rate"] for sid, st in stats.items()}
+    rates = {sid: st["rate"] for sid, st in engine.hub.stats_snapshot().items()}
+    assert sorted(set(rates.values())) == [100.0, 200.0]
     dlg = RecordDialog(engine, engine.config)
     dlg.folder.setText(str(tmp_path / "rec"))
-    assert dlg.rate_mode.currentData() == "all" and dlg.rate_limit.value() == 20
-    assert dlg.rate_limit.isHidden() and all(b.isHidden() for b in dlg.rate_boxes.values())
-    assert set(dlg.rate_boxes) == set(rates.values())
+    assert [dlg.rate_mode.itemText(i) for i in range(dlg.rate_mode.count())] == ["Original sample rate",
+                                                                                  "Custom sample rate"]
+    assert dlg.rate_mode.currentData() == "original" and dlg.rate_value.isHidden()
     texts = [dlg.channel_list.item(i).text() for i in range(dlg.channel_list.count())]
     some = next(iter(rates))
     assert any(t.startswith(some) and f"{rates[some]:g} sps" in t for t in texts)
-    assert "nothing is resampled" in dlg.rate_note.text()
-    # all channels, high rates only: kept by the recording
-    dlg.rate_mode.setCurrentIndex(dlg.rate_mode.findData("high"))
-    assert not dlg.rate_limit.isHidden()
-    high = sorted(r for r in set(rates.values()) if r >= 20)
-    assert f"Records the channels of 20 sps and more: {sum(1 for r in rates.values() if r >= 20)} now" in dlg.rate_note.text()
+    assert "exactly as its instrument sends it" in dlg.rate_note.text() and dlg.rate_flag.isHidden()
+    # custom, at most the slowest channel: fine
+    dlg.rate_mode.setCurrentIndex(dlg.rate_mode.findData("custom"))
+    assert not dlg.rate_value.isHidden() and dlg.rate_value.value() == 20
+    assert "resampled to 20 sps" in dlg.rate_note.text() and "20 sps" in dlg.rate_note.text()
+    assert dlg.rate_flag.isHidden() and dlg.start_button.isEnabled()
     rid = dlg.start_recording()
     s = next(x for x in engine.recorder.sessions() if x["id"] == rid)
-    assert s["sids"] is None and s["rates"] == {"mode": "high", "limit": 20.0}
-    assert dlg.table.topLevelItem(0).text(3) == "all channels, 20 sps and more"
-    # only the rates ticked: none ticked is refused
-    dlg.rate_mode.setCurrentIndex(dlg.rate_mode.findData("only"))
-    assert all(not b.isHidden() for b in dlg.rate_boxes.values())
-    assert dlg.start_recording() is None and "Tick at least one sample rate" in dlg.message.text()
-    low = min(rates.values())
-    dlg.rate_boxes[low].setChecked(True)
-    rid = dlg.start_recording()
-    assert next(x for x in engine.recorder.sessions() if x["id"] == rid)["rates"] == {"mode": "only", "rates": [low]}
-    # chosen channels: the rate choice ticks the channels of that rate
-    dlg.chosen_radio.setChecked(True)
-    dlg.rate_mode.setCurrentIndex(dlg.rate_mode.findData("low"))
-    dlg.rate_limit.setValue(int(max(rates.values())))
-    want = sorted(sid for sid, r in rates.items() if r < max(rates.values()))
-    assert dlg.ticked() == want and want
+    assert s["sids"] is None and s["rates"] == {"mode": "custom", "rate": 20.0}
+    assert dlg.table.topLevelItem(0).text(3) == "all channels, resampled to 20 sps"
+    assert "20 sps" in dlg.message.text()
+    # above a channel's rate (the 100 sps channel): red, named, Start recording off
+    dlg.rate_value.setValue(150)
+    assert not dlg.rate_flag.isHidden() and not dlg.untick_slow.isHidden()
+    flag = dlg.rate_flag.text()
+    assert "SS.SMR03..HHZ (100 sps)" in flag and "cannot be higher than the instrument's sample rate" in flag
+    assert "Choose 100 sps or less" in flag
+    assert not dlg.start_button.isEnabled() and dlg.start_recording() is None
+    assert "red" in dlg.message.text()
+    from seiszone.ui import theme
+    assert theme.COLORS["danger"] in dlg.rate_flag.styleSheet()
+    # "Untick them": only the ticked channels, without the slow one - then it may start
+    assert dlg.untick_slower() == 1
+    assert dlg.chosen_radio.isChecked() and dlg.ticked() == sorted(s for s, r in rates.items() if r >= 150)
+    assert dlg.rate_flag.isHidden() and dlg.start_button.isEnabled()
     rid = dlg.start_recording()
     s = next(x for x in engine.recorder.sessions() if x["id"] == rid)
-    assert s["sids"] == want and s["rates"] is None
-    assert high is not None
+    assert s["sids"] == sorted(s_ for s_, r in rates.items() if r >= 150)
+    assert s["rates"] == {"mode": "custom", "rate": 150.0}
+    # back to the original rate: everything as it comes
+    dlg.rate_mode.setCurrentIndex(dlg.rate_mode.findData("original"))
+    assert dlg.rate_flag.isHidden() and dlg.rate_choice() is None
     dlg.reject()
 
 

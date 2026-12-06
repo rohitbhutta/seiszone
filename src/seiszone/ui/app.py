@@ -28,7 +28,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from .. import APP_NAME, ORGANIZATION, VERSION, logsetup
 from ..single_instance import MUTEX_NAME, acquire_single_instance, release_single_instance  # noqa: F401
-from . import theme
+from . import screen_fit, theme
 
 log = logging.getLogger("seiszone")
 
@@ -438,6 +438,7 @@ def main(argv=None):
     config = cfg_mod.Config()
     state = cfg_mod.State()
     theme.apply(app, args.theme or config.get("ui", "theme", "dark") or "dark")
+    screen_fit.install(app)        # every window opens inside the screen, whatever its size
     app.setQuitOnLastWindowClosed(False)  # the tray keeps SeismoVerse alive; Controller.quit ends it
     log.info("%s %s starting (Python %s)", APP_NAME, VERSION, sys.version.split()[0])
 

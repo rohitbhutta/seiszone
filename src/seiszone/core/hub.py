@@ -252,6 +252,7 @@ class DataHub:
                 st["first"] = min(st["first"], rec.start)
                 st["last_end"] = max(st["last_end"], rec.end)
                 st["last_arrival"] = now
+                st["span"] = rec.end - rec.start     # time one record holds (how often records come)
                 st["latency"] = utc - st["last_end"]
                 st["last_value"] = float(samples[-1])
                 self.buffers[sid].add(rec.start, samples)
@@ -267,6 +268,7 @@ class DataHub:
                 fn(rec, source_id)
             except Exception:
                 log.exception("data listener %r failed", fn)
+        rec._samples = None   # what a listener decoded is not kept in the ring either
         return True
 
     def _future(self, st, rec, now):
@@ -284,7 +286,7 @@ class DataHub:
                 "rate": rec.rate, "source": source_id, "packets": 0, "first": rec.start,
                 "last_end": rec.end, "last_arrival": 0.0, "latency": 0.0, "gaps": 0,
                 "gap_seconds": 0.0, "last_gap": None, "backfilled": 0, "last_value": 0.0,
-                "future_rejected": 0}
+                "future_rejected": 0, "span": rec.end - rec.start}
 
     def add_listener(self, fn):
         if fn not in self.listeners:
@@ -440,6 +442,16 @@ class DataHub:
             self.stats.pop(sid, None)
             self.buffers.pop(sid, None)
             self.summaries.pop(sid, None)
+
+    def forget_source(self, source_id):
+        """Forget the channels whose data came from one source (a computer removed from the Data
+        links): they leave the channel list. Returns their ids. Recordings and the packets
+        already served stay."""
+        with self.lock:
+            sids = [sid for sid, st in self.stats.items() if st.get("source") == source_id]
+        for sid in sids:
+            self.forget_stream(sid)
+        return sids
 
     def set_buffer_seconds(self, seconds):
         with self.lock:

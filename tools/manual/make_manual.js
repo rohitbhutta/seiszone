@@ -8,7 +8,7 @@ const {
 } = require("docx");
 
 const [SHOTS, ICON, OUT] = process.argv.slice(2);
-const VERSION = "2.6.0";
+const VERSION = "2.7.0";
 const TEAL = "1F8A7E";
 const DARK = "1B2A33";
 const MUTED = "5B6B73";
@@ -156,18 +156,19 @@ P("When SeismoVerse starts it connects to all your saved sources by itself. Only
 IMG("01_main_window.png", "The main window: sources (left), channels (centre), log (bottom) and the status bar.");
 TABLE(["Part", "What it shows"], [
   ["**Toolbar**", "Add source, Remove, Reconnect, Open viewer, Record, Export, Data server, Settings, About."],
-  ["**Sources** (left)", "Your instruments and servers, the **Gecko receiver** (Gecko recorders connected to this PC) and the **SeedLink server** (programs reading data from this PC)."],
+  ["**Sources** (left)", "Your instruments and servers, the **Gecko receiver** (Gecko recorders connected to this PC), **Receive GCF** and **Receive SeedLink** (other SeismoVerse PCs that send here, one row each) and the **SeedLink server** (programs reading data from this PC). Buttons **Listen**, **Stop** and **Remove** above the list."],
   ["**Channels** (centre)", "One row per channel with its rate, newest sample, latency, packets and gaps (chapter 6)."],
   ["**Log** (bottom)", "What SeismoVerse is doing, with warnings and errors. Type in the filter box to find lines."],
   ["**Status bar**", "Sources receiving, Gecko links, SeedLink clients, recording state, free disk space and the PC clock check."],
 ], [1, 3]);
-P("The coloured dot in front of each source means:");
-TABLE(["Dot", "Meaning"], [
-  ["Green", "receiving data"],
-  ["Amber", "connecting, or waiting for data"],
-  ["Red", "error (the State column and the log say why)"],
-  ["Grey", "stopped or switched off"],
-], [1, 3]);
+P("The dot in front of each source and port has two colours only:");
+TABLE(["Dot", "State", "Meaning"], [
+  ["Green", "**Listening**", "data arrive (within the last 2 minutes)"],
+  ["Red", "**Stopped**", "you stopped it (click **Listen** to receive again)"],
+  ["Red", "**No data** - reason", "on, but nothing arrives - for example \"No data - connecting\", \"No data - no Gecko connected\""],
+], [0.7, 1.1, 2.5]);
+IMG("11_sources.png", "Sources: an instrument, the Gecko receiver, two receiving ports with the computers that send here, and the SeedLink server.", 300);
+P("**Stop** (above the list, or right-click) stops receiving on the selected instrument or port - the Gecko receiver, Receive GCF, Receive SeedLink or the SeedLink server; **Listen** starts it again. Both are saved. An instrument that sends both GCF and SeedLink is received both ways until you stop one. **Remove** (above the list or in the toolbar) removes the selected instrument, or the selected computer that sends to this PC: its channels go, its data are no longer used, and it is told to stop sending.");
 P("The panels can be moved, closed and opened again from the **View** menu. The window size and layout are remembered on each PC. **View > Reset window layout** puts the Sources and Log panels back in their standard places, as on a new PC. The **Window** menu opens a new viewer, brings an open viewer to the front or closes all viewers.");
 NOTE("If the status bar says for example **PC clock 19.0 s fast - corrected**, the PC clock is wrong, but SeismoVerse still uses the correct UTC from internet time servers. To set the PC clock right: Windows Settings > Time & language > Date & time > Sync now.", "Tip");
 
@@ -319,11 +320,12 @@ STEPS([
   "**Name**: any name, for example \"Kumari March 2026\".",
   "**Folder**: where the files go. Default: `Documents\\SeismoVerse\\Recordings`.",
   "**Channels**: all channels (also channels that appear later), or only the channels you tick. The list shows each channel's sample rate.",
-  "**Sample rates** (like the earlier viewer's Auto Record for high / low sample rates): **All sample rates**, **High sample rates: from N sps** (default 20), **Low sample rates: below N sps**, or **Only these sample rates** with one box per rate (for example 200 sps, 100 sps, 5 sps). With all channels the recording keeps this choice, also for new channels; with the channels you tick it ticks the channels of those rates. Nothing is resampled: each channel is recorded at the rate its instrument sends.",
+  "**Sample rate**: **Original sample rate** (every channel exactly as its instrument sends it) or **Custom sample rate** with the rate you type, for example 20 sps. Channels faster than it are low-pass filtered (nothing aliases) and resampled down to it, into a folder of their own (`<folder>\\20 sps`). A custom rate **cannot be higher** than an instrument's rate: a **red** note names those channels and **Start recording** stays off until you lower the rate or untick them (**Untick them**).",
   "**File length**: 15, 30 or 60 minutes. Files start on the clock (UTC), for example 10:00, 11:00.",
   "**Files**: one file per channel, or one file per station with all its channels.",
   "Click **Start recording**.",
 ]);
+IMG("05b_record_custom.png", "Custom sample rate 150 sps: one channel sends only 100 sps, so the red note names it and Start recording stays off until the rate is lowered or the channel is unticked.", 540);
 H2("Where the files go");
 P("`<folder>\\WB.KUM\\2026-03-14\\WB.KUM.0J.HNZ_20260314_1000_1100.mseed` (one file per channel)");
 P("`<folder>\\WB.KUM\\2026-03-14\\WB.KUM_20260314_1000_1100.mseed` (one file per station)");
@@ -360,22 +362,28 @@ BULLETS([
   "The tab shows whether the server runs, this PC's addresses, the connected programs and what happened (Control).",
   "**Keep on disk** (default **2 days**): every packet is also kept on disk, so a computer that was switched off for hours - even while SeismoVerse restarted - gets everything it missed when it connects again. It uses about 1.5 GB per day with 38 instruments. Old files are removed by themselves; your recordings are never touched.",
 ]);
-H2("Two SeismoVerse PCs (Send and Receive)");
-P("PC 1 has the instruments; PC 2 should show the same channels. This works like the earlier viewer's Network Control: **Send** is its My Server page, **Receive** its My Client page. Both PCs need SeismoVerse 2.6.0 or newer on the same network.");
+H2("Two SeismoVerse PCs");
+P("PC 1 has the instruments; PC 2 should show the same channels. Both PCs need SeismoVerse 2.7.0 or newer. PC 1 sends with **GCF over UDP** (like the earlier viewer's My Server) or **SeedLink over TCP** - both tabs have **Find SeismoVerse PCs** and **Send to a computer**.");
 STEPS([
-  "On **PC 1**: Data server > **Send - GCF over UDP**: tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**.",
-  "On PC 1, Send tab: click **Find SeismoVerse PCs**. The list shows every SeismoVerse PC on the network with its **address**, **computer name**, Send / Receive and stations. Select PC 2 and click **Send to this PC**.",
-  "If PC 2's Receive is off, **PC 2 asks its user** \"... wants to send all its data to this PC. Receive it?\" - click **Yes** on PC 2 (or tick Data server > Receive > **Receive data from other computers** there).",
-  "Within seconds PC 2 lists PC 1 under **Computers** with the state **receiving**, its stations and channels. The Sources panel shows a row **Receive :1567** and the status bar **Receive :1567 - 1 computer**.",
+  "On **PC 1**: Data server > **Send - GCF over UDP** (tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**) or **Send - SeedLink over TCP**.",
+  "Same tab: click **Find SeismoVerse PCs**. The list shows every SeismoVerse PC on the network with its **address**, **computer name**, whether it receives, and its stations. Select PC 2 and click **Send to this PC**. A PC on another network (VPN, another router) is not found this way: type its address in **Send to a computer**.",
+  "If PC 2 does not receive yet, **PC 2 asks its user** \"... wants to send all its data to this PC. Receive it?\" - click **Yes** on PC 2 (or select **Receive GCF** / **Receive SeedLink** in its Sources panel and click **Listen**).",
+  "Within seconds PC 2's Sources panel shows PC 1 under **Receive GCF :1567** (or **Receive SeedLink :18000**) with a green **Listening**, and its status bar **Receive GCF :1567 - 1 computer**.",
 ]);
-P("The other way round: on PC 2, Receive tab > **Find SeismoVerse PCs**, select PC 1, **Ask this PC for its data** (PC 1's user is asked to switch Send on if it is off). Typing an address by hand still works. Addresses that cannot be the other PC - this PC, its **router** such as 192.168.1.1, a network address - are refused with the reason, and PC 1's Clients list says for each computer what answers there: **receives**, **its Receive is OFF**, **no SeismoVerse answers here** or **this is the ROUTER**.");
-IMG("08_data_server_receive.png", "Data server, Receive tab: one computer asked by this PC and one that sends without asking.", 470);
+IMG("08_data_server_seedlink_send.png", "Data server, SeedLink tab: Send to a computer, and the computers this PC sends to.", 470);
+H2("Ending a link - on either PC");
 BULLETS([
+  "On **PC 1**: select PC 2 in the tab's list and click **Remove**. PC 2 is told and drops PC 1 and its channels at once.",
+  "On **PC 2**: select PC 1 in the Sources panel and click **Remove**. Its channels go, its data are no longer used, and PC 1 takes PC 2 out of its list.",
+  "To start again, send from PC 1 again: PC 2's user is asked (not within 30 minutes of the removal).",
+]);
+H2("GCF to one PC and SeedLink to another");
+P("PC 1 can send GCF over UDP to PC 2 and SeedLink over TCP to PC 3 at the same time: add PC 2 in the GCF tab and PC 3 in the SeedLink tab. With SeedLink, PC 1 opens the TCP connection, so only PC 3's port 18000 has to be reachable - for example over a VPN or a forwarded port; nothing is lost, and after an outage PC 3 gets what it missed from PC 1's disk buffer. Another SeedLink program cannot take data sent to it (the list says **not SeismoVerse**): there, add PC 1 as a SeedLink source instead.");
+BULLETS([
+  "Addresses that cannot be the other PC - this PC, its **router** such as 192.168.1.1, a network address - are refused with the reason. PC 1's Clients list (GCF tab) says for each computer what answers there: **receives**, **its Receive is OFF**, **no SeismoVerse answers here**, **this is the ROUTER** or **18000 is the SeedLink port**.",
   "The channels keep their own names: KA.KAND.0J.HNZ on PC 1 is KA.KAND.0J.HNZ on PC 2. Open them in a viewer, record them; PC 2's own servers send them on.",
-  "Send and Receive may use the same port 1567 on one PC (one port does both).",
   "A channel PC 2 already receives from its own instrument is not taken from the network, so no data come twice and nothing is sent back and forth.",
-  "Data that arrive while Receive is off are noted in the Send tab's **Control** pane.",
-  "Over GCF a lost datagram is not sent again. A PC that must catch up after an outage can read PC 1's SeedLink server instead (**Add source**, PC 1's IP:18000).",
+  "Over GCF a lost datagram is not sent again. For a PC that must catch up after outages use SeedLink.",
 ]);
 H2("Send - GCF over UDP (port 1567, off)");
 P("For another SeismoVerse (above) or the earlier viewer on another computer. Tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**. On the other computer, in Network Control > **My Client**, tick **Receive UDP data**, add a UDP server with **this PC's IP address:1567**, then right-click it > **GCFPING** (answer **GCFACKN**) and **GCFSEND:B**. **Packet format**: keep **version 45** (numbered like the instruments' datagrams); **version 40** only for an older receiver that shows no data. **Channels up to 0** sends only the status blocks. The window shows **Clients** (with a **Time-out**: seconds left for a computer that asks, **None** for one added by hand), **Block Tx** (every datagram sent, with its number) and **Control**, like the earlier viewer's My Server page. If another program already uses port 1567 on this PC, choose another port (for example 1568) and use that on the other computer.");
@@ -395,7 +403,7 @@ BULLETS([
   "**Control** shows when a computer was added, removed or asked to stop.",
 ]);
 NOTE("The other program must accept data on that port without asking for it first. If it ignores the data, add this PC as a server in that program instead (see above).");
-P("The **SeedLink over TCP** tab has no Add button: a SeedLink program always connects by itself, and SeedLink cannot send to a computer that did not ask.");
+P("The **SeedLink over TCP** tab has **Send to a computer** too (2.7.0), for other SeismoVerse PCs - see above.");
 
 // ---------------------------------------------------------------------------------------------
 H1("11. Settings");
