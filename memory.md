@@ -76,11 +76,14 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   "Stopped" / "No data - reason"; Listen / Stop / Remove buttons (engine.set_listening for gecko,
   gcf_in, seedlink_in, seedlink_server; sources set_enabled). (7) GCF to PC 2 + SeedLink to PC 3 at
   once (tested). Tests: test_links_both_ways (real engines on loopback), test_resample,
-  test_screen_fit, recorder custom rate, panel / dialog tests. 450 passed, 1 skipped. A code review
+  test_screen_fit, recorder custom rate, panel / dialog tests. 451 passed, 1 skipped. A code review
   (subagent) found 5 real bugs, all fixed (see docs/history.md 2026-12-07); each SeismoVerse now has
   an install id (State "install_id") so two PCs behind one address are two SeedLink links.
-  Installer build/dist/SeismoVerseSetup.exe 2.7.0, 69.1 MB, built 2026-12-07 03:31, SHA-256
-  55cd3c4d69299a4079edf390c036330310dfb24134e73a9b9cd6cb854247dfac. The user installs it on both PCs.
+  An automated security review: SeedLink Receive approves each sending PC separately
+  (seedlink_in.allowed "ip#id", the question's Yes), max 4 per address, pushed data never replace
+  own channels, SeedLink goodbye datagrams change nothing (only the TCP link), resampler limits.
+  Installer build/dist/SeismoVerseSetup.exe 2.7.0, 69.0 MB, built 2026-12-07 03:46, SHA-256
+  df2cbd2aa529d60f088310f7115a56e7c4cc571556ba4c8bb2b2eea00a74d53e. The user installs it on both PCs.
 
 * **2026-12-06 - 2.6.0 = two-PC link fixed + recording sample rates, on local branch
   release/data-server-2.4.0, NOT pushed; 420 passed, 1 skipped; setup SHA-256 a15d22f0...229b

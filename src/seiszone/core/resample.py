@@ -29,6 +29,9 @@ CUTOFF = 0.9             # low-pass corner as a fraction of the new Nyquist freq
 ZEROS = 16               # zero crossings of the sinc on each side of the kernel
 CHUNK_TAPS = 2_000_000   # products computed at once (memory bound for a long first run)
 PHASES = 10000           # positions between two input samples the weights are computed for (1e-4 sample)
+MAX_RATE_IN = 5000.0     # sps: faster input is not resampled (a damaged record could claim any rate)
+MAX_TAPS = 400_001       # kernel length at most (200 -> 1 sps needs 7 113)
+CACHE_VALUES = 8_000_000  # kernel values kept for the phases (64 MB at most)
 EPS = 1e-6
 
 
@@ -51,6 +54,10 @@ class Resampler:
         self.rate_out = float(rate_out)
         if not 0 < self.rate_out <= self.rate_in * (1 + EPS):
             raise ValueError(f"cannot resample {rate_in:g} sps to {rate_out:g} sps (only down)")
+        if not self.rate_in <= MAX_RATE_IN:
+            raise ValueError(f"{rate_in:g} sps is above {MAX_RATE_IN:g} sps: not resampled")
+        if 2 * int(math.ceil(half_width(self.rate_out) * self.rate_in)) + 3 > MAX_TAPS:
+            raise ValueError(f"{rate_in:g} -> {rate_out:g} sps needs too long a filter: not resampled")
         self.fc = CUTOFF * self.rate_out / 2.0          # corner (Hz)
         self.half = half_width(self.rate_out)          # s
         self.base = float(t0)                          # time of the run's first sample
@@ -69,7 +76,7 @@ class Resampler:
         for p in uniq.tolist():
             row = self._rows.get(p)
             if row is None:
-                if len(self._rows) > 4096:
+                if (len(self._rows) + 1) * self._offs.size > CACHE_VALUES:
                     self._rows.clear()
                 tau = (p / PHASES - self._offs) / self.rate_in               # s from each input sample
                 row = self._rows[p] = np.sinc(2.0 * self.fc * tau) * _window(tau / self.half)

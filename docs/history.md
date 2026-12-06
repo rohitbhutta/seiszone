@@ -43,7 +43,16 @@ what was found and what is waiting. Reports with the details are in docs/reports
   engines), test_resample, test_screen_fit, recorder custom rate + restart + runs meeting + two
   recordings, dialog / panel / Data server tests. Not tested here: two real PCs (the user's
   test), a VPN.
-* Installer build/dist/SeismoVerseSetup.exe 2.7.0 (69.1 MB, 2026-12-07 03:31, SHA-256 55cd3c4d...dfac).
+* Automated security review of the commit (4 findings): SeedLink Receive took every sender once
+  on -> now approval per sender (config seedlink_in.allowed, the question's Yes adds exactly that
+  "ip#id"; at most 4 senders per address; pushed data never replace a channel of this PC's own
+  sources); a removed address reached again with another id -> asked, not taken; SVBYE datagrams
+  (forgeable) no longer change the SeedLink list or end a connected SeedLink link (only the TCP
+  connection: in-band SVBYE / "SVNO removed"); GCF keeps its goodbye (GCF over UDP has no
+  authentication at all; limited, logged, reversible); the resampler refuses input above 5000 sps
+  or a filter above 400 001 taps (written as it came) and bounds its weight cache to 64 MB.
+* Installer build/dist/SeismoVerseSetup.exe 2.7.0 (69.0 MB, 2026-12-07 03:46, SHA-256 df2cbd2a...d53e;
+  451 passed, 1 skipped).
   Manual (docx + pdf, 32 pages) rebuilt with new screenshots 05b_record_custom, 08_data_server_seedlink_send,
   11_sources (08_data_server_receive.png kept, no longer used). Committed locally, not pushed.
 

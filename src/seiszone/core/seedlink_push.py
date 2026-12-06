@@ -46,6 +46,7 @@ SOURCE_PREFIX = "slin:"          # hub source id of the data a computer sends he
 CONNECT_TIMEOUT = 10.0
 ANSWER_TIMEOUT = 20.0
 REFUSED_RETRY = 15.0             # s: nothing listens there (SeismoVerse not running, SeedLink server off)
+OWN_LIVE = 120.0                 # s: a channel this PC receives from its own source is not taken from here
 WAIT_RETRY = 10.0                # s: its user is asked
 DECLINED_RETRY = 60.0            # s: its user said No (it answers "declined" for 30 minutes)
 OTHER_RETRY = 30.0               # s: no answer, not SeismoVerse
@@ -229,6 +230,9 @@ class PushSender:
             if word == WAIT:
                 self._set(WAITING, f"{who} is asked to receive the data: its user clicks Yes there")
                 return WAIT_RETRY
+            if word == NO and info.get("why") == "busy":
+                self._set(DECLINED, f"{who} takes no more computers from this address now; asked again later")
+                return DECLINED_RETRY
             if word == NO and info.get("why") == "removed":
                 self._set(REMOVED, f"{who} removed this PC (its Sources > Remove): taken out of this list")
                 if self.on_removed is not None:
@@ -326,6 +330,7 @@ class PushedLink(SeedLinkClient):
         self.bye_from_sender = False
         self.ended = 0.0
         self.end_reason = ""
+        self.not_used = 0                     # records of this PC's own channels left out
 
     async def run(self, stop=None):
         stop = stop or self.stop_event
@@ -364,6 +369,21 @@ class PushedLink(SeedLinkClient):
     async def _serve(self, reader, writer):
         await self._negotiate(reader, writer)
         await self._receive(reader, writer)
+
+    def feed(self, rec):
+        """A channel this PC receives from one of its own sources (an instrument, a Gecko) is not
+        taken from another computer: its data could not replace this PC's own."""
+        st = self.hub.stats.get(rec.sid)
+        if st:
+            src = str(st.get("source") or "")
+            if (src and not src.startswith(("slin:", "net:")) and
+                    time.time() - float(st.get("last_arrival") or 0.0) < OWN_LIVE):
+                self.not_used += 1
+                if self.not_used == 1:
+                    log.info("SeedLink from %s: %s not used - this PC receives it from its own source",
+                             self.ip, rec.sid)
+                return False
+        return super().feed(rec)
 
     def _data_commands(self, key):
         """Resume after the last record received from this computer; the first time live data."""

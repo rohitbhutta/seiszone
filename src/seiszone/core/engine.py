@@ -85,6 +85,7 @@ ADDR_IN_USE = {errno.EADDRINUSE, 10048}   # 10048 = WSAEADDRINUSE
 ADDR_DENIED = {errno.EACCES, 10013}       # 10013 = WSAEACCES (port excluded / reserved by Windows)
 SEQ_SAFETY_GAP = 100000   # server packet numbers skipped at start (numbered after the last save)
 SEEDLINK_PORT = 18000     # the usual SeedLink port (of a computer added to the SeedLink Send list)
+MAX_SLIN_PER_ADDRESS = 4  # SeismoVerse PCs behind one address that may send SeedLink here at once
 LISTEN_SECTIONS = {"gecko": "gecko", "gcf_in": "gcf_client", "seedlink_in": "seedlink_in",
                    "seedlink_server": "seedlink_server"}     # set_listening: what -> config section
 STORE_FLUSH_EVERY = 5.0   # s between flushes of the disk buffer
@@ -572,7 +573,10 @@ class Engine:
             self._declined[(ip, "receive")] = now
         elif kind == "seedlink":           # ip: "ip#id" (one SeismoVerse) or an address (all there)
             s = self.config.get("seedlink_in") or {}
-            self.config.update_section("seedlink_in", {"blocked": sorted(set(s.get("blocked") or []) | {ip})})
+            gone = {ip} | set(self._slin_keys(ip))
+            self.config.update_section("seedlink_in", {
+                "blocked": sorted(set(s.get("blocked") or []) | {ip}),
+                "allowed": [x for x in s.get("allowed") or [] if x not in gone and not x.startswith(ip + "#")]})
             self._declined[(ip, "seedlink")] = now
             for key in self._slin_keys(ip):
                 self._declined[(key, "seedlink")] = now
@@ -850,8 +854,7 @@ class Engine:
         elif want == "send":
             on = self.gcf_server is not None
         else:                       # "seedlink": it sends its data here over TCP
-            enabled, blocked = self._slin_settings()
-            on = enabled and ip not in blocked and key not in blocked
+            on = self._slin_accepts(ip, key)
         if on or now - self._declined.get((key, want), 0.0) < peer_find.DECLINE_KEEP:
             return
         if any(x.get("key", x["ip"]) == key and x["want"] == want for x in self.invites):
@@ -881,8 +884,10 @@ class Engine:
         self._declined.pop((inv["ip"], inv["want"]), None)
         if inv["want"] == "seedlink":
             s = self.config.get("seedlink_in") or {}
-            self.config.update_section("seedlink_in", {"enabled": True, "blocked": [
-                x for x in s.get("blocked") or [] if x not in (inv["ip"], key)]})
+            self.config.update_section("seedlink_in", {
+                "enabled": True,
+                "allowed": sorted(set(s.get("allowed") or []) | {key}),       # this sender only
+                "blocked": [x for x in s.get("blocked") or [] if x not in (inv["ip"], key)]})
             log.info("SeedLink Receive switched on at the request of %s (%s)", inv["name"] or inv["ip"], inv["ip"])
             self.apply_settings()
             return True
@@ -990,6 +995,16 @@ class Engine:
         s = self.config.get("seedlink_in") or {}
         return bool(s.get("enabled", False)), {str(x) for x in s.get("blocked") or []}
 
+    def _slin_accepts(self, ip, key):
+        """SeedLink sent by this sender is taken without asking: Receive SeedLink on, the user said
+        Yes to exactly this sender ("ip#id"; a bare address in the settings: any SeismoVerse
+        there), and it was not removed since."""
+        s = self.config.get("seedlink_in") or {}
+        blocked = {str(x) for x in s.get("blocked") or []}
+        allowed = {str(x) for x in s.get("allowed") or []}
+        return (bool(s.get("enabled", False)) and ip not in blocked and key not in blocked
+                and (key in allowed or ip in allowed))
+
     # ------------------------------------------------------------------ ending links (SVBYE)
     def _send_udp(self, data, addr):
         """One datagram (from the find port when it is open)."""
@@ -1030,8 +1045,7 @@ class Engine:
             self._say_bye("receiver", "gcf", ip, port)
             return
         for key in self._slin_keys(ip) or [ip]:
-            self._drop_slin(key)
-        self._say_bye("receiver", "seedlink", ip.split("#")[0])
+            self._drop_slin(key)      # its connection closes: the sender learns it on its next try
 
     def _on_bye(self, addr, info):
         """Another PC ends a link (core/peer_find.py SVBYE), engine thread. role "sender": it no
@@ -1045,8 +1059,10 @@ class Engine:
                     self.receiver.drop_sender(ip, f"SeismoVerse on {who} stopped sending to this PC (removed there)")
                 self.hub.forget_source(GCF_PREFIX + ip)
             else:
+                # a datagram can be forged: a connected link ends only by the goodbye on its own
+                # TCP connection; the datagram only clears a link that is not connected
                 pid = info.get("id") or ""
-                keys = self._slin_keys(f"{ip}#{pid}" if pid else ip) or [f"{ip}#{pid}" if pid else ip]
+                keys = [k for k in self._slin_keys(f"{ip}#{pid}" if pid else ip) if self._pushed[k].ended]
                 links, sids = [], []
                 for key in keys:
                     link, gone = self._drop_slin(key)
@@ -1056,7 +1072,14 @@ class Engine:
                     log.info("SeedLink from %s: SeismoVerse on %s stopped sending to this PC (removed there), "
                              "%d channels removed", ip, who, len(sids))
             return
-        section = "gcf_server" if what == "gcf" else "seedlink_server"
+        if what == "seedlink":
+            # not from a datagram (it can be forged): the receiver answers "SVNO removed" on the
+            # next connection, and only that takes it out of the list (_push_removed)
+            log.debug("SeedLink: %s says it removed this PC; checked on the next connection", ip)
+            return
+        # GCF over UDP has no authentication at all (data and GCFSTOP neither): the goodbye of the
+        # computer at that address takes it out of the list, noted in the log and the Control pane
+        section = "gcf_server"
         cur = list((self.config.get(section) or {}).get("clients") or [])
         keep = [x for x in cur if str(x).rsplit(":", 1)[0].strip() != ip]
         if keep == cur:
@@ -1137,7 +1160,12 @@ class Engine:
         key = f"{ip}#{info['id']}" if info.get("id") else ip
         enabled, blocked = self._slin_settings()
         now = time.time()
-        if ip in blocked or key in blocked or not enabled:
+        live_here = [k for k, x in self._pushed.items() if x.ip == ip and not x.ended and k != key]
+        if len(live_here) >= MAX_SLIN_PER_ADDRESS:
+            writer.write(seedlink_push.answer_line(seedlink_push.NO, {"why": "busy", "name": socket.gethostname()}))
+            await asyncio.wait_for(writer.drain(), 5)
+            return
+        if not self._slin_accepts(ip, key):
             declined = max(self._declined.get((key, "seedlink"), 0.0), self._declined.get((ip, "seedlink"), 0.0))
             if now - declined < peer_find.DECLINE_KEEP:
                 why = "removed" if ip in blocked or key in blocked else "declined"
@@ -1344,10 +1372,9 @@ class Engine:
                 self._rx_cfg = rx_new
             if self.receiver is not None:
                 self.receiver.set_blocked(self._gcf_blocked())
-            sl_on, sl_blocked = self._slin_settings()
             for key, link in list(self._pushed.items()):
-                if not link.ended and (not sl_on or key in sl_blocked or link.ip in sl_blocked):
-                    link.stop_event.set()      # SeedLink Receive stopped (it is asked again later)
+                if not link.ended and not self._slin_accepts(link.ip, key):
+                    link.stop_event.set()      # SeedLink Receive stopped or this sender removed
             await self._sync_pushes()
             if self._find_settings() != self._find_cfg or (self._find_cfg[0] and self.finder is None):
                 self._close_finder()
@@ -1358,7 +1385,8 @@ class Engine:
                             if not (x["want"] == "receive" and self.receiver is not None
                                     and x["ip"] not in self._gcf_blocked()
                                     or x["want"] == "send" and self.gcf_server is not None
-                                    or x["want"] == "seedlink" and sl_on and x["ip"] not in sl_blocked)]
+                                    or x["want"] == "seedlink"
+                                    and self._slin_accepts(x["ip"], x.get("key") or x["ip"]))]
             self._open_store()
 
     # ================================================================== housekeeping

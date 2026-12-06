@@ -44,9 +44,16 @@ def test_resampled_signal_keeps_what_fits_and_loses_what_would_alias(rate_in, ra
     assert np.abs(y[inner] - (1000 * np.sin(2 * np.pi * f * tt[inner]) + 200)).max() < 5
 
 
-def test_only_down():
+def test_only_down_and_nothing_absurd():
     with pytest.raises(ValueError):
         Resampler(50, 100, T0)
+    with pytest.raises(ValueError):                      # a damaged record could claim any rate
+        Resampler(1e6, 1, T0)
+    with pytest.raises(ValueError):                      # a filter far too long
+        Resampler(5000, 0.01, T0)
+    r = Resampler(5000, 1, T0)
+    k, y = r.feed(np.zeros(5000 * 40))
+    assert len(r._rows) * r._offs.size <= 8_000_000
 
 
 def test_counts():

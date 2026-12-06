@@ -58,7 +58,7 @@ import uuid
 import numpy as np
 
 from . import mseed
-from .resample import Resampler, to_counts
+from .resample import MAX_RATE_IN, Resampler, to_counts
 
 log = logging.getLogger("seiszone")
 
@@ -261,8 +261,8 @@ class _Session:
 
     def out_rate(self, rate):
         """The rate a channel of this rate is resampled to, or None: written as it came."""
-        if self.custom is None or rate <= self.custom * (1 + RATE_EPS):
-            return None
+        if self.custom is None or rate <= self.custom * (1 + RATE_EPS) or rate > MAX_RATE_IN:
+            return None                  # written as it came (never raised; nothing absurd resampled)
         return self.custom
 
     def path_for(self, rec):
@@ -556,7 +556,15 @@ class RecordingManager:
                 self._end_piece(s, sid, max(before, key=lambda p: p.rs.next_in), now)
             while len(s.pieces.get(sid, [])) >= RESAMPLE_PIECES:
                 self._end_piece(s, sid, min(s.pieces[sid], key=lambda p: p.used), now)
-            piece = _Piece(Resampler(rec.rate, rate, rec.start), now)
+            try:
+                piece = _Piece(Resampler(rec.rate, rate, rec.start), now)
+            except ValueError as e:     # a filter far too long for this pair of rates: as it came
+                if sid not in s.noted:
+                    s.noted.add(sid)
+                    self._rec_log(s, f"{sid}: {e}; written at its own rate")
+                path = s.path_for(rec)
+                self._write(s, [(path, rec.raw)], now)
+                return
             s.pieces.setdefault(sid, []).append(piece)
         piece.used = now
         piece.span = max(rec.end - rec.start, 0.0)

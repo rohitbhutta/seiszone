@@ -68,9 +68,9 @@ DEFAULTS = {
     "seedlink_server": {"enabled": True, "bind": "0.0.0.0", "port": 18000, "organization": "SeismoVerse",
                         "buffer_days": 2, "buffer_folder": "",
                         "clients": []},  # ["ip:port"]: SeismoVerse PCs it sends to over TCP (core/seedlink_push.py)
-    # SeedLink data another SeismoVerse sends to this PC (on the SeedLink server's port); the user's
-    # Yes switches it on. blocked: addresses removed here (Sources > Remove), not taken again
-    "seedlink_in": {"enabled": False, "blocked": []},
+    # SeedLink data another SeismoVerse sends to this PC (on the SeedLink server's port). allowed: the
+    # senders ("ip#id") the user said Yes to - every other one is asked first; blocked: removed here
+    "seedlink_in": {"enabled": False, "allowed": [], "blocked": []},
     "gcf_server": {"enabled": False, "bind": "0.0.0.0", "port": 1567, "max_rate": 1000,
                    "protocol": 45,      # datagram version: 45 like the instruments, or 40 (older receivers)
                    "clients": []},      # ["ip:port"]: computers it sends to without being asked (added by hand)

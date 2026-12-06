@@ -526,7 +526,9 @@ and SeedLink over TCP to PC 3 at once: add PC 2 in the GCF tab and PC 3 in the S
 **Why SeedLink "Send to a computer"?** PC 1 opens the TCP connection, so only PC 3's port 18000
 must be reachable from PC 1 - for example a central PC with a public address or a forwarded
 port, or a VPN. Over TCP nothing is lost, and after an outage PC 3 gets everything it missed
-(from PC 1's disk buffer). It needs SeismoVerse 2.7.0 or newer on PC 3; another SeedLink program
+(from PC 1's disk buffer). PC 3 asks its user once **for each PC** that sends: only the PCs you said
+Yes to are taken, also while Receive SeedLink is on, and their data never replace a channel PC 3
+gets from its own instruments. It needs SeismoVerse 2.7.0 or newer on PC 3; another SeedLink program
 cannot take data sent to it (the list then says "not SeismoVerse") - there, add PC 1 as a
 SeedLink source instead.
 

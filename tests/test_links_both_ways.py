@@ -159,8 +159,9 @@ def test_the_about_answer_tells_a_removed_pc_that_receive_is_off(tmp_path, engin
 # SeedLink over TCP, sent to a computer
 # ------------------------------------------------------------------------------------------
 def seedlink_pair(tmp_path, engines, receive=True, **pc1_sections):
+    # receive: Receive SeedLink on and every SeismoVerse at this address approved (as after a Yes)
     pc3 = make_engine(tmp_path, "pc3", seedlink_server={"enabled": True, "bind": LO, "port": 0},
-                      seedlink_in={"enabled": receive, "blocked": []})
+                      seedlink_in={"enabled": receive, "allowed": [LO] if receive else [], "blocked": []})
     engines.append(pc3)
     port = pc3.status()["server"]["port"]
     sections = {"seedlink_server": {"enabled": False, "bind": LO, "port": 0, "clients": [f"{LO}:{port}"]}}
@@ -221,6 +222,7 @@ def test_seedlink_to_a_pc_whose_receive_is_off_asks_its_user(tmp_path, engines, 
     assert inv["want"] == "seedlink" and inv["ip"] == LO and inv["port"] == port
     assert pc3.answer_invite(inv["id"], True)
     assert pc3.config.get("seedlink_in")["enabled"] is True
+    assert pc3.config.get("seedlink_in")["allowed"] == [f"{LO}#{pc1.install_id}"]     # this sender only
     assert until(lambda: push_state(pc1) == seedlink_push.SENDING)
     time.sleep(0.3)
     feed(pc1)
@@ -231,6 +233,43 @@ def test_seedlink_to_a_pc_whose_receive_is_off_asks_its_user(tmp_path, engines, 
     assert until(lambda: not [x for x in pc3.status()["seedlink_in"]["senders"] if x["connected"]])
     assert until(lambda: push_state(pc1) == seedlink_push.DECLINED, timeout=15)
     assert pc3.status()["invites"] == []
+
+
+def test_seedlink_receive_on_still_asks_about_each_new_sender(tmp_path, engines, monkeypatch):
+    """Security review of 2.7.0: with Receive SeedLink on, a sender the user never said Yes to is
+    still asked about (port 18000 may be reachable from the internet); its data never replace a
+    channel of this PC's own sources; a forged goodbye datagram changes no list."""
+    monkeypatch.setattr(seedlink_push, "WAIT_RETRY", 0.3)
+    pc3 = make_engine(tmp_path, "pc3", seedlink_server={"enabled": True, "bind": LO, "port": 0},
+                      seedlink_in={"enabled": True, "allowed": [], "blocked": []})
+    engines.append(pc3)
+    port = pc3.status()["server"]["port"]
+    pc1 = make_engine(tmp_path, "pc1", seedlink_server={"enabled": False, "bind": LO, "port": 0,
+                                                        "clients": [f"{LO}:{port}"]})
+    engines.append(pc1)
+    assert until(lambda: push_state(pc1) == seedlink_push.WAITING)
+    assert until(lambda: pc3.status()["invites"])
+    assert not pc3.status()["seedlink_in"]["senders"] and SID not in pc3.hub.stats_snapshot()
+    (inv,) = pc3.status()["invites"]
+    assert inv["key"] == f"{LO}#{pc1.install_id}"
+    assert pc3.answer_invite(inv["id"], True)
+    assert until(lambda: push_state(pc1) == seedlink_push.SENDING)
+    # a channel PC 3 has from its own instrument is not taken from PC 1
+    feed(pc3, sid="XX.OWN.00.HHZ")
+    assert until(lambda: "XX.OWN.00.HHZ" in pc3.hub.stats_snapshot())
+    time.sleep(0.3)
+    feed(pc1, sid="XX.OWN.00.HHZ", t0=time.time() - 30, seed=9)
+    feed(pc1)
+    assert until(lambda: SID in pc3.hub.stats_snapshot())
+    assert pc3.hub.stats_snapshot()["XX.OWN.00.HHZ"]["source"] == "src"
+    assert until(lambda: pc3._pushed[f"{LO}#{pc1.install_id}"].not_used > 0)
+    # forged goodbye datagrams: the connected link stays, PC 1's list stays
+    pc3.call_soon(pc3._on_bye, (LO, 9), {"role": "sender", "what": "seedlink", "name": "x", "id": pc1.install_id})
+    pc1.call_soon(pc1._on_bye, (LO, 9), {"role": "receiver", "what": "seedlink", "name": "x", "id": ""})
+    time.sleep(0.5)
+    assert pc1.config.get("seedlink_server")["clients"] == [f"{LO}:{port}"]
+    assert [x["connected"] for x in pc3.status()["seedlink_in"]["senders"]] == [True]
+    assert push_state(pc1) == seedlink_push.SENDING
 
 
 def test_seedlink_to_a_program_that_is_not_seismoverse(tmp_path, engines):
@@ -282,7 +321,7 @@ def test_two_seismoverse_pcs_behind_one_address_are_two_links(tmp_path, engines)
     """Review of 2.7.0: two PCs of one office (one public address) send to one receiver: two links
     side by side, each with its own channels and resume position - not one link taking turns."""
     pc3 = make_engine(tmp_path, "pc3", seedlink_server={"enabled": True, "bind": LO, "port": 0},
-                      seedlink_in={"enabled": True, "blocked": []})
+                      seedlink_in={"enabled": True, "allowed": [LO], "blocked": []})
     engines.append(pc3)
     port = pc3.status()["server"]["port"]
     a = make_engine(tmp_path, "pca", seedlink_server={"enabled": False, "bind": LO, "port": 0,
