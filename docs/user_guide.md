@@ -155,6 +155,9 @@ connects to it instead; see **Gecko recorder does not appear / port in use** in 
   in the toolbar) removes the selected instrument, or the selected computer that sends to this PC:
   its channels leave the lists, its data are no longer used, and it is told to stop sending (it
   takes this PC out of its list).
+* "**N of M sources receiving**" (above the list and in the status bar) counts every source of
+  data: the instruments added here, the Gecko recorders connected to this PC, and the computers
+  that send here (GCF and SeedLink). Its tooltip lists each group.
 * **Channels** (centre): one row per channel (section 6). Tick channels and click **Open viewer** in
   the toolbar to see them live in a viewer window of their own (section 7).
 * **Log** (bottom): what SeismoVerse is doing, also errors and warnings.
@@ -512,7 +515,9 @@ need SeismoVerse 2.7.0 or newer.
 4. Within seconds PC 2's Sources panel shows PC 1 under **Receive GCF :1567** (or **Receive
    SeedLink :18000**) with a green **Listening**, and the status bar **Receive GCF :1567 - 1
    computer**. The channels keep their own names (KA.KAND.0J.HNZ on PC 1 is KA.KAND.0J.HNZ on PC
-   2): open them in a viewer, record them, and PC 2's own servers send them on.
+   2), and so do their descriptions (site names: GCF sends them in its status blocks, SeedLink
+   asks the sending PC for its station list - also for stations that appear later): open them in a
+   viewer, record them, and PC 2's own servers send them on.
 
 **Ending the link - on either PC.** On PC 1, select PC 2 in the tab's list and click **Remove**:
 PC 2 is told and drops PC 1 and its channels at once. On PC 2, select PC 1 in the Sources panel

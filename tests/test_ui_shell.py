@@ -111,7 +111,8 @@ def test_window_builds_and_timers_tick(qapp, window):
     window.show()
     pump(qapp, 2.0)
     assert window.channels.model.rows and window.viewers == []
-    assert "1/1 sources receiving" in window.st["sources"].text()
+    assert "2/2 sources receiving" in window.st["sources"].text()          # the instrument and the Gecko (2.7.0)
+    assert "Gecko 0000A1B2 SS.SMR03: receiving" in window.st["sources"].toolTip()
     assert "Gecko links: 1" in window.st["gecko"].text()
     assert ":18000" in window.st["server"].text() and "1 client" in window.st["server"].text()
     assert window.st["recording"].text() == "Not recording"

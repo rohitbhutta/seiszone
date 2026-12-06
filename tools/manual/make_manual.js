@@ -8,7 +8,7 @@ const {
 } = require("docx");
 
 const [SHOTS, ICON, OUT] = process.argv.slice(2);
-const VERSION = "2.7.0";
+const VERSION = "2.7.1";
 const TEAL = "1F8A7E";
 const DARK = "1B2A33";
 const MUTED = "5B6B73";
@@ -168,7 +168,7 @@ TABLE(["Dot", "State", "Meaning"], [
   ["Red", "**No data** - reason", "on, but nothing arrives - for example \"No data - connecting\", \"No data - no Gecko connected\""],
 ], [0.7, 1.1, 2.5]);
 IMG("11_sources.png", "Sources: an instrument, the Gecko receiver, two receiving ports with the computers that send here, and the SeedLink server.", 300);
-P("**Stop** (above the list, or right-click) stops receiving on the selected instrument or port - the Gecko receiver, Receive GCF, Receive SeedLink or the SeedLink server; **Listen** starts it again. Both are saved. An instrument that sends both GCF and SeedLink is received both ways until you stop one. **Remove** (above the list or in the toolbar) removes the selected instrument, or the selected computer that sends to this PC: its channels go, its data are no longer used, and it is told to stop sending.");
+P("**Stop** (above the list, or right-click) stops receiving on the selected instrument or port - the Gecko receiver, Receive GCF, Receive SeedLink or the SeedLink server; **Listen** starts it again. Both are saved. An instrument that sends both GCF and SeedLink is received both ways until you stop one. **Remove** (above the list or in the toolbar) removes the selected instrument, or the selected computer that sends to this PC: its channels go, its data are no longer used, and it is told to stop sending. **N of M sources receiving** counts the instruments, the Gecko recorders connected to this PC and the computers that send here; the channels of another PC keep their descriptions (site names), over GCF and over SeedLink.");
 P("The panels can be moved, closed and opened again from the **View** menu. The window size and layout are remembered on each PC. **View > Reset window layout** puts the Sources and Log panels back in their standard places, as on a new PC. The **Window** menu opens a new viewer, brings an open viewer to the front or closes all viewers.");
 NOTE("If the status bar says for example **PC clock 19.0 s fast - corrected**, the PC clock is wrong, but SeismoVerse still uses the correct UTC from internet time servers. To set the PC clock right: Windows Settings > Time & language > Date & time > Sync now.", "Tip");
 

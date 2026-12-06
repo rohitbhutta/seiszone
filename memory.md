@@ -59,6 +59,13 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   installed and running on this PC since 14:41; its daily update check works. Next update: raise the version, build,
   `python installer/publish.py --notes-file notes.md` (dry run first).
 
+* **2026-12-07 04:41 - 2.7.1 (local, NOT pushed): the user ran 2.7.0 on two real PCs - SeedLink
+  "Send to a computer" works. Fixed: "0 of 0 sources receiving" on PC 2 (the counts now include
+  Gecko links and the computers that send here) and no descriptions over SeedLink push (PushedLink
+  asks INFO STATIONS on its connection; GCF already brought them in status blocks; Add source via
+  the probe). 453 passed, 1 skipped. Installer 69.0 MB, SHA-256
+  3587bced3975a33ab4b00df7dcd0ba60b670dba13218da5557110641d4b4a83c. The user installs it on both PCs.**
+
 * **2026-12-07 - 2.7.0 = the user's 7 points on 2.6.0 (screenshots), on local branch
   release/data-server-2.4.0, NOT pushed:** (1) Recording "Sample rate": only Original / Custom;
   custom = anti-alias filtered + resampled DOWN (core/resample.py, windowed sinc, grid k/rate)

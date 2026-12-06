@@ -23,14 +23,19 @@ Receiving PC - PushedLink (engine._on_push): with "Receive SeedLink" on (config[
 ["enabled"], or the user's Yes to the question) the connection becomes a SeedLink link in
 uni-station mode (every channel), hub source id "slin:<ip>". Its resume position is kept in the
 State like any SeedLink source, so after an outage it asks for what it missed ("DATA <next>");
-the first time it starts with live data. Removing it there (Sources > Remove) ends the
+the first time it starts with live data. Station names (2.7.0, the user: "the description is
+not showing after a SeedLink connection"): it asks "INFO STATIONS" on the same connection at
+the start, when a station without a name appears (at most every INFO_RETRY s) and every
+INFO_EVERY s, and gives the hub the descriptions of the stations that have none yet. Removing it there (Sources > Remove) ends the
 connection, keeps the address out for peer_find.DECLINE_KEEP s ("SVNO removed": the sender takes
 it out of its list) and tells the sender (SVBYE).
 """
 
 import asyncio
+import html
 import json
 import logging
+import re
 import time
 
 from . import peer_find
@@ -47,6 +52,26 @@ CONNECT_TIMEOUT = 10.0
 ANSWER_TIMEOUT = 20.0
 REFUSED_RETRY = 15.0             # s: nothing listens there (SeismoVerse not running, SeedLink server off)
 OWN_LIVE = 120.0                 # s: a channel this PC receives from its own source is not taken from here
+INFO_EVERY = 600.0               # s between the questions for the sender's station names
+INFO_QUICK = 3.0                 # s: a station the last answer did not list asks again at most this often
+INFO_MAX = 2_000_000             # bytes of one INFO answer at most
+DESC_MAX = 80                    # characters of a station name kept
+_TAG_RE = re.compile(r"<station\b([^>]*)>")
+_ATTR_RE = re.compile(r'(\w+)="([^"]*)"')
+_DESC_BAD = re.compile(r"[\x00-\x1f\x7f<>]")
+
+
+def station_names(xml_text):
+    """{"NET.STA": description or ""} from the XML of INFO STATIONS (attributes read one by one,
+    no XML parser: the text comes from the network); "" for a station the sender has no name for."""
+    out = {}
+    for m in _TAG_RE.finditer(xml_text or ""):
+        attrs = {k: html.unescape(v) for k, v in _ATTR_RE.findall(m.group(1))}
+        net, sta = attrs.get("network", "").strip(), attrs.get("name", "").strip()
+        desc = _DESC_BAD.sub("", attrs.get("description", "")).strip()[:DESC_MAX]
+        if net and sta and len(net) <= 2 and len(sta) <= 5:
+            out[f"{net}.{sta}"] = desc if desc != sta else ""
+    return out
 WAIT_RETRY = 10.0                # s: its user is asked
 DECLINED_RETRY = 60.0            # s: its user said No (it answers "declined" for 30 minutes)
 OTHER_RETRY = 30.0               # s: no answer, not SeismoVerse
@@ -331,6 +356,12 @@ class PushedLink(SeedLinkClient):
         self.ended = 0.0
         self.end_reason = ""
         self.not_used = 0                     # records of this PC's own channels left out
+        self._writer = None
+        self._info = bytearray()              # INFO packets of the answer being read
+        self._info_asked = 0.0
+        self._listed = set()                  # stations of the sender's last answer (named or not)
+        self._ask_later = False               # a second question is planned
+        self.names = 0                        # station names taken from the sender
 
     async def run(self, stop=None):
         stop = stop or self.stop_event
@@ -368,11 +399,60 @@ class PushedLink(SeedLinkClient):
 
     async def _serve(self, reader, writer):
         await self._negotiate(reader, writer)
+        self._writer = writer
+        self._ask_names()                     # the station names (descriptions) of the sender
         await self._receive(reader, writer)
+
+    def _ask_names(self):
+        if self._writer is None:
+            return
+        self._info_asked = time.time()
+        self._info.clear()
+        try:
+            self._writer.write(b"INFO STATIONS\r\n")
+        except Exception:  # noqa: BLE001 - the connection is ending
+            pass
+
+    def _asked_later(self):
+        self._ask_later = False
+        if not self.ended and time.time() - self._info_asked >= INFO_QUICK:
+            self._ask_names()
+
+    def _info_packet(self, head, record):
+        if len(record) < 48:
+            return
+        n = int.from_bytes(record[30:32], "big")
+        off = int.from_bytes(record[44:46], "big")
+        self._info += record[off:off + n].rstrip(b"\x00")
+        if len(self._info) > INFO_MAX:
+            self._info.clear()
+            return
+        if head[4:6] == b" *":
+            return                            # more packets of this answer follow
+        text, self._info = bytes(self._info).decode("utf-8", "replace"), bytearray()
+        got = 0
+        names = station_names(text)
+        if names or "<station" not in text:   # (an INFO ID keep-alive answer lists no station)
+            self._listed |= set(names)
+        for station, desc in names.items():
+            if desc and not self.hub.descriptions.get(station):
+                self.hub.descriptions[station] = desc
+                got += 1
+        if got:
+            self.names += got
+            log.info("SeedLink from %s: %d station name(s) from %s", self.ip, got, self.name)
 
     def feed(self, rec):
         """A channel this PC receives from one of its own sources (an instrument, a Gecko) is not
-        taken from another computer: its data could not replace this PC's own."""
+        taken from another computer: its data could not replace this PC's own. A station the
+        sender's last list did not have asks for the names again (new there)."""
+        now = time.time()
+        new = rec.station not in self._listed and not self.hub.descriptions.get(rec.station)
+        if (new and now - self._info_asked >= INFO_QUICK) or now - self._info_asked >= INFO_EVERY:
+            self._ask_names()
+        elif new and not self._ask_later:     # asked a moment ago: once more shortly (a burst of records)
+            self._ask_later = True
+            asyncio.get_running_loop().call_later(INFO_QUICK, self._asked_later)
         st = self.hub.stats.get(rec.sid)
         if st:
             src = str(st.get("source") or "")

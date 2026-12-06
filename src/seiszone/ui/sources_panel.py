@@ -270,9 +270,19 @@ class SourcesPanel(QWidget):
         rows.append(self._slin_row(status.get("seedlink_in") or {}, now))
         rows.append(self._server_row(server, now))
         self._sync(self.tree.invisibleRootItem(), rows)
-        receiving = sum(1 for r in rows[:n] if r.get("live"))
-        self.summary.setText(f"{receiving} of {n} source{'s' if n != 1 else ''} receiving")
-        self.summary.setToolTip(self.summary.text())
+        # 2.7.0 (the user: "0 of 0 sources receiving" while another PC's data arrived): every source
+        # of data counts - the instruments added here, the Gecko recorders connected to this PC and
+        # the computers that send here (GCF and SeedLink)
+        groups = [("Instruments and servers", rows[:n])]
+        for row in rows[n:]:
+            kids = [c for c in row.get("children") or [] if c["key"][0] in ("gecko-link", "net-link", "slin-link")]
+            if kids:
+                groups.append((row["texts"][C_NAME], kids))
+        total = sum(len(g) for _name, g in groups)
+        receiving = sum(1 for _name, g in groups for r in g if r.get("live"))
+        self.summary.setText(f"{receiving} of {total} source{'s' if total != 1 else ''} receiving")
+        self.summary.setToolTip("\n".join(f"{name}: {sum(1 for r in g if r.get('live'))} of {len(g)} receiving"
+                                          for name, g in groups))
         self._update_buttons()
         if GECKO_KEY in self._held and not self._offered and self._freeing is None and self._window_shown():
             self._offered = True        # asked once per run; the bar and the menu stay

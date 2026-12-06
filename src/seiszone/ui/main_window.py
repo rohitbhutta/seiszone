@@ -371,10 +371,21 @@ class MainWindow(QMainWindow):
         srcs = list((status.get("sources") or {}).values())
         active = [s for s in srcs if not str(s.get("state", "")).lower().startswith(("stopped", "disabled"))]
         receiving = [s for s in active if str(s.get("state", "")).lower().startswith("receiving")]
-        n, m = len(receiving), len(active)
+        lines = [f"{s.get('address', '')}: {s.get('state', '')}" for s in srcs]
+        # 2.7.0: the Gecko recorders connected here and the computers that send here count too
+        now = time.time()
+        others = [(f"Gecko {x.get('serial', '?')} {x.get('station', '')}".strip(), True)
+                  for x in (status.get("gecko") or {}).get("links") or []]
+        others += [(f"{x.get('ip', '')} (GCF)", bool(x.get("sending")))
+                   for x in (status.get("gcf_client") or {}).get("senders") or []]
+        others += [(f"{x.get('name') or x.get('ip', '')} ({x.get('ip', '')}, SeedLink)",
+                    bool(x.get("connected") and x.get("last") and now - float(x["last"]) < 120))
+                   for x in (status.get("seedlink_in") or {}).get("senders") or []]
+        n = len(receiving) + sum(1 for _t, on in others if on)
+        m = len(active) + len(others)
+        lines += [f"{t}: {'receiving' if on else 'no data'}" for t, on in others]
         color = c["muted"] if m == 0 else (c["ok"] if n == m else c["warn"])
-        self._set(self.st["sources"], f"{DOT} {n}/{m} sources receiving", color,
-                  "\n".join(f"{s.get('address', '')}: {s.get('state', '')}" for s in srcs))
+        self._set(self.st["sources"], f"{DOT} {n}/{m} sources receiving", color, "\n".join(lines))
 
         g = status.get("gecko") or {}
         ports = ",".join(str(p) for p in g.get("ports") or [])

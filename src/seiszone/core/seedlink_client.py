@@ -499,8 +499,10 @@ class SeedLinkClient(Link):
                 if head.startswith(b"INFO") or HEX6.fullmatch(head):
                     if rest < PACKET:
                         break
-                    if not head.startswith(b"INFO"):   # INFO packets: keep-alive answers, ignored
+                    if not head.startswith(b"INFO"):
                         self._packet(int(head, 16), bytes(buf[pos + 8:pos + PACKET]))
+                    else:                              # keep-alive answers, or an asked-for INFO
+                        self._info_packet(head, bytes(buf[pos + 8:pos + PACKET]))
                     pos += PACKET
                     continue
             elif buf.startswith((b"OK", b"ERROR"), pos):
@@ -530,6 +532,10 @@ class SeedLinkClient(Link):
             self.garbage += end - pos
             pos = end
         del buf[:pos]
+
+    def _info_packet(self, head, record):
+        """An INFO packet (head b"INFO *": more follow, b"INFO  ": the last). Only keep-alive
+        answers here; core/seedlink_push.PushedLink reads the station names from them."""
 
     def _sender_bye(self):
         """SVBYE from the other end: only a connection another SeismoVerse opened to send its

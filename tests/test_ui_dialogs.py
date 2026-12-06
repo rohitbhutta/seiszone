@@ -209,7 +209,10 @@ def test_sources_panel_lists_sources_gecko_and_server(make_engine):
     assert gecko.child(0).text(C_ADDR) == "10.10.100.254:50123" and gecko.child(0).text(C_PACK) == "4567"
     assert server.text(C_NAME) == "SeedLink server :18000" and server.text(C_LAST) == "1 client"
     assert server.child(0).text(C_NAME) == "127.0.0.1:50555"
-    assert panel.summary.text() == "1 of 1 source receiving"
+    # 2.7.0: every source of data counts - the instrument and the Gecko connected to this PC
+    assert panel.summary.text() == "2 of 2 sources receiving"
+    assert "Instruments and servers: 1 of 1 receiving" in panel.summary.toolTip()
+    assert "Gecko receiver :58772: 1 of 1 receiving" in panel.summary.toolTip()
 
     # refresh keeps the items (selection and expansion survive)
     tree.setCurrentItem(src.child(0))
@@ -280,7 +283,7 @@ def test_sources_panel_context_actions_call_the_engine(make_engine, qapp, monkey
     find_action(panel.build_menu(panel.tree.topLevelItem(0)), "Remove").trigger()
     assert ("remove_source", "fake1") in engine.calls
     assert panel.tree.topLevelItemCount() == 4
-    assert panel.summary.text() == "0 of 0 sources receiving"
+    assert panel.summary.text() == "1 of 1 source receiving"           # the Gecko still sends
 
 
 def test_sources_panel_receive_rows_listen_stop_and_remove(make_engine, qapp, monkeypatch):
@@ -297,6 +300,9 @@ def test_sources_panel_receive_rows_listen_stop_and_remove(make_engine, qapp, mo
     assert gcf.childCount() == 1 and gcf.child(0).text(0) == "192.168.0.199  KA.KAND"
     assert gcf.child(0).text(C_STATE) == "Listening"
     assert sl.text(C_STATE) == "Listening" and sl.child(0).text(0) == "192.168.0.150  KA.KDT"
+    # the user's case: data from another PC count as a source receiving (not "0 of 0")
+    assert panel.summary.text() == "4 of 4 sources receiving"
+    assert "Receive SeedLink :18000: 1 of 1 receiving" in panel.summary.toolTip()
     # Stop / Listen on a port
     panel.tree.setCurrentItem(gcf)
     assert panel.stop_button.isEnabled() and not panel.listen_button.isEnabled()

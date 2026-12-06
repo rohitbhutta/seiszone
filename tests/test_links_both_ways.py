@@ -382,6 +382,45 @@ def test_a_computer_that_does_not_answer_never_holds_up_a_removal(tmp_path, engi
     holder["sock"].close()
 
 
+def test_station_names_come_over_gcf_and_seedlink(tmp_path, engines):
+    """The user (2.7.0 on two PCs): PC 1 shows "Tetar Dam Top CH1050", PC 2 showed no description
+    after a SeedLink connection. Both links now bring the names: GCF in its status blocks,
+    SeedLink by asking INFO STATIONS on the same connection (also for a station that appears
+    later)."""
+    pc2 = make_engine(tmp_path, "pc2", gcf_client={"enabled": True, "bind": LO, "port": 0})
+    engines.append(pc2)
+    rx = pc2.status()["gcf_client"]["port"]
+    pc1, pc3, port = seedlink_pair(tmp_path, engines, gcf_server={"enabled": True, "bind": LO, "port": 0,
+                                                                  "clients": [f"{LO}:{rx}"]})
+    pc1.hub.descriptions.update({"XX.ONE": "Tetar Dam Top CH1050", "XX.TWO": "Bhadar Dam"})
+    assert until(lambda: push_state(pc1) == seedlink_push.SENDING)
+    time.sleep(0.4)
+    feed(pc1)
+    assert until(lambda: pc3.hub.descriptions.get("XX.ONE") == "Tetar Dam Top CH1050")
+    assert until(lambda: pc2.hub.descriptions.get("XX.ONE") == "Tetar Dam Top CH1050")
+    # a station that appears later gets its name too
+    feed(pc1, sid="XX.TWO.00.HHZ")
+    assert until(lambda: pc3.hub.descriptions.get("XX.TWO") == "Bhadar Dam")
+    assert until(lambda: pc2.hub.descriptions.get("XX.TWO") == "Bhadar Dam")
+    # a name this PC already has (its own source) is not replaced
+    pc3.hub.descriptions["XX.THR"] = "My own name"
+    pc1.hub.descriptions["XX.THR"] = "Other name"
+    feed(pc1, sid="XX.THR.00.HHZ")
+    assert until(lambda: "XX.THR.00.HHZ" in pc3.hub.stats_snapshot())
+    time.sleep(seedlink_push.INFO_QUICK + 1)
+    assert pc3.hub.descriptions["XX.THR"] == "My own name"
+
+
+def test_station_names_are_read_safely():
+    xml = ('<?xml version="1.0"?><seedlink software="x"><station name="TEDT" network="CI" '
+           'description="Tetar Dam Top CH1050" begin_seq="0"/><station name="KAND" network="KA" '
+           'description="A &amp; B &lt;b&gt;bold&lt;/b&gt;"/><station name="NONE" network="XX" description="NONE"/>'
+           '<station name="TOOLONG" network="XX" description="y"/></seedlink>')
+    assert seedlink_push.station_names(xml) == {"CI.TEDT": "Tetar Dam Top CH1050", "KA.KAND": "A & B bbold/b",
+                                                "XX.NONE": ""}
+    assert seedlink_push.station_names("") == {} and seedlink_push.station_names("<station") == {}
+
+
 # ------------------------------------------------------------------------------------------
 # Listen / Stop
 # ------------------------------------------------------------------------------------------

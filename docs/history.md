@@ -4,6 +4,24 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-07 morning - 2.7.1: on two real PCs, the count and the descriptions (NOT pushed)
+
+* The user installed 2.7.0 on both PCs: SeedLink "Send to a computer" works (PC 2 receives, green
+  Listening), but (1) PC 2 said "0 of 0 sources receiving" while data arrived; (2) PC 2's channel
+  table had no descriptions after the SeedLink connection (Add source shows them) - "check that
+  every kind of connection brings them: GCF and SeedLink, Data server or Add source".
+* Checked each path with real engines: GCF push / ask (status blocks) - names arrive; Add source
+  SeedLink / GCF - names from the probe; SeedLink push - no names (the link never asked).
+* Fixed: PushedLink asks "INFO STATIONS" on its own connection at the start, for a station its
+  last answer did not list (at most every 3 s, a burst asks once more shortly after) and every 10
+  min; the names fill only stations without one (seedlink_push.station_names reads the XML
+  attributes without an XML parser, cleaned, at most 80 characters). The counts above the
+  Sources list and in the status bar include the Gecko links and the computers that send here
+  (GCF senders, SeedLink senders), tooltip per group. Channels table "Source": "192.168.1.102
+  (SeedLink over TCP)" / "(GCF over UDP)" instead of the raw ids.
+* Tests: test_station_names_come_over_gcf_and_seedlink (real engines), station_names safety, the
+  counts in the panel and the status bar.
+
 ## 2026-12-07 - 2.7.0: the user's seven points on 2.6.0 (NOT pushed)
 
 * The user sent 6 screenshots of 2.6.0 on two PCs (same network and VPN) with 7 points: recording

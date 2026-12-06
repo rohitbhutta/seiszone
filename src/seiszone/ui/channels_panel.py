@@ -408,6 +408,10 @@ class ChannelsPanel(QWidget):
             src_text = names[src]
         elif src.startswith("gecko:"):
             src_text = f"Gecko {src[6:]}"
+        elif src.startswith("net:"):                 # another computer, GCF over UDP
+            src_text = f"{src[4:]} (GCF over UDP)"
+        elif src.startswith("slin:"):                # another SeismoVerse, SeedLink over TCP
+            src_text = f"{src[5:].split('#')[0]} (SeedLink over TCP)"
         else:
             src_text = src
         last = st.get("last_end") or 0.0
