@@ -4,6 +4,14 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-07 - 2.7.2: a sending PC names only its own stations (security review)
+
+* Automated security review of 2.7.1: a sender's station list could name stations whose data come
+  from elsewhere (only those without a name). Now the names are used only for stations whose
+  data come over that same link (SeedLink: PushedLink keeps the offered names and applies them
+  when the station's data arrive; GCF: the same rule for status-block names, which 2.5.0 took
+  for any station listed). Test test_a_sender_names_only_the_stations_it_sends.
+
 ## 2026-12-07 morning - 2.7.1: on two real PCs, the count and the descriptions (NOT pushed)
 
 * The user installed 2.7.0 on both PCs: SeedLink "Send to a computer" works (PC 2 receives, green

@@ -359,8 +359,7 @@ class GcfReceiver(asyncio.DatagramProtocol):
         s["software"] = " ".join(text.split()[:2])
         for station, site in sz["sites"].items():
             s["stations"][station] = site
-            if site:
-                self.hub.descriptions.setdefault(station, site)
+            self._name_station(ip, station, site)
         for system, streams in sz["names"].items():
             for stream, sid in streams.items():
                 self._names[(ip, system, stream)] = sid
@@ -384,6 +383,18 @@ class GcfReceiver(asyncio.DatagramProtocol):
         for i in range(0, len(data), RECLEN):
             self.hub.add_record(mseed.parse_record(data, i, check=False)[0], SOURCE_PREFIX + ip)
         self._fed[sid] = time.time()
+        station = f"{net}.{sta}"
+        if not self.hub.descriptions.get(station):        # its name came before its data
+            self._name_station(ip, station, (self.senders.get(ip) or {}).get("stations", {}).get(station))
+
+    def _name_station(self, ip, station, site):
+        """A station name from a computer's status block, only for a station whose data come from
+        that computer (it never names another source's station) and that has no name yet."""
+        if not site or self.hub.descriptions.get(station):
+            return
+        if any(st.get("source") == SOURCE_PREFIX + ip and f"{st['net']}.{st['sta']}" == station
+               for st in self.hub.stats_snapshot().values()):
+            self.hub.descriptions[station] = site
 
     def error_received(self, exc):
         # Windows reports an ICMP "port unreachable" (nobody listens there) on the next receive

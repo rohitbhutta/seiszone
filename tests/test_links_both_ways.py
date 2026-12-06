@@ -402,6 +402,11 @@ def test_station_names_come_over_gcf_and_seedlink(tmp_path, engines):
     feed(pc1, sid="XX.TWO.00.HHZ")
     assert until(lambda: pc3.hub.descriptions.get("XX.TWO") == "Bhadar Dam")
     assert until(lambda: pc2.hub.descriptions.get("XX.TWO") == "Bhadar Dam")
+    # the sender never names a station whose data it does not send here
+    pc1.hub.descriptions["XX.NOT"] = "Spoofed name"
+    feed(pc1, sid="XX.ONE.00.HHN")                   # (makes the receiver ask again later)
+    time.sleep(seedlink_push.INFO_QUICK + 1)
+    assert "XX.NOT" not in pc3.hub.descriptions and "XX.NOT" not in pc2.hub.descriptions
     # a name this PC already has (its own source) is not replaced
     pc3.hub.descriptions["XX.THR"] = "My own name"
     pc1.hub.descriptions["XX.THR"] = "Other name"
@@ -409,6 +414,29 @@ def test_station_names_come_over_gcf_and_seedlink(tmp_path, engines):
     assert until(lambda: "XX.THR.00.HHZ" in pc3.hub.stats_snapshot())
     time.sleep(seedlink_push.INFO_QUICK + 1)
     assert pc3.hub.descriptions["XX.THR"] == "My own name"
+
+
+def test_a_sender_names_only_the_stations_it_sends():
+    """Security review: the names in the sender's station list are used only for stations whose
+    data come over that link (also when the name comes before the data), never for a station of
+    another source."""
+    from seiszone.core.seedlink_server import build_info_records
+    hub = DataHub()
+    link = seedlink_push.PushedLink(LO, 1, "PC-1", hub, None, None, None, key=f"{LO}#abc123")
+    xml = ('<seedlink><station name="ONE" network="XX" description="Sent here"/>'
+           '<station name="OWN" network="XX" description="Spoofed"/></seedlink>')
+    own = mseed.encode_records("XX", "OWN", "00", "HHZ", 100.0, time.time() - 30, list(range(500)))
+    for r in own:
+        hub.add_record(r, "my-instrument")           # this PC's own source
+    for pkt in build_info_records(xml):
+        link._info_packet(pkt[2:8], pkt[8:])
+    assert hub.descriptions == {}                    # nothing of this link yet
+    for r in mseed.encode_records("XX", "ONE", "00", "HHZ", 100.0, time.time() - 30, list(range(500))):
+        link.feed(r)
+    assert hub.descriptions == {"XX.ONE": "Sent here"}
+    for pkt in build_info_records(xml):              # asked again: still not the other source's station
+        link._info_packet(pkt[2:8], pkt[8:])
+    assert "XX.OWN" not in hub.descriptions
 
 
 def test_station_names_are_read_safely():

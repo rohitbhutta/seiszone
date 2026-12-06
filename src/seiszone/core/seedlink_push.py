@@ -360,6 +360,7 @@ class PushedLink(SeedLinkClient):
         self._info = bytearray()              # INFO packets of the answer being read
         self._info_asked = 0.0
         self._listed = set()                  # stations of the sender's last answer (named or not)
+        self._offered = {}                    # station -> name in that answer (used once its data come here)
         self._ask_later = False               # a second question is planned
         self.names = 0                        # station names taken from the sender
 
@@ -434,13 +435,22 @@ class PushedLink(SeedLinkClient):
         names = station_names(text)
         if names or "<station" not in text:   # (an INFO ID keep-alive answer lists no station)
             self._listed |= set(names)
-        for station, desc in names.items():
-            if desc and not self.hub.descriptions.get(station):
-                self.hub.descriptions[station] = desc
-                got += 1
+        self._offered.update({k: v for k, v in names.items() if v})
+        mine = {f"{st['net']}.{st['sta']}" for st in self.hub.stats_snapshot().values()
+                if st.get("source") == self.id}
+        for station in mine:                  # only stations whose data come over this link
+            got += self._name(station)
         if got:
             self.names += got
             log.info("SeedLink from %s: %d station name(s) from %s", self.ip, got, self.name)
+
+    def _name(self, station):
+        """Give a station the sender's name for it, if it has none yet. 1 when named."""
+        desc = self._offered.get(station)
+        if desc and not self.hub.descriptions.get(station):
+            self.hub.descriptions[station] = desc
+            return 1
+        return 0
 
     def feed(self, rec):
         """A channel this PC receives from one of its own sources (an instrument, a Gecko) is not
@@ -463,7 +473,10 @@ class PushedLink(SeedLinkClient):
                     log.info("SeedLink from %s: %s not used - this PC receives it from its own source",
                              self.ip, rec.sid)
                 return False
-        return super().feed(rec)
+        new = super().feed(rec)
+        if new and rec.station in self._offered and not self.hub.descriptions.get(rec.station):
+            self.names += self._name(rec.station)      # its name came before its data
+        return new
 
     def _data_commands(self, key):
         """Resume after the last record received from this computer; the first time live data."""
