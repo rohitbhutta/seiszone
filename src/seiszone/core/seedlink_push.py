@@ -436,18 +436,17 @@ class PushedLink(SeedLinkClient):
         if names or "<station" not in text:   # (an INFO ID keep-alive answer lists no station)
             self._listed |= set(names)
         self._offered.update({k: v for k, v in names.items() if v})
-        mine = {f"{st['net']}.{st['sta']}" for st in self.hub.stats_snapshot().values()
-                if st.get("source") == self.id}
-        for station in mine:                  # only stations whose data come over this link
+        for station in list(self._offered):   # only stations whose data come over this link (_name)
             got += self._name(station)
         if got:
             self.names += got
             log.info("SeedLink from %s: %d station name(s) from %s", self.ip, got, self.name)
 
     def _name(self, station):
-        """Give a station the sender's name for it, if it has none yet. 1 when named."""
+        """Give a station the sender's name for it, if it has none yet and its data come over this
+        link and none from this PC's own sources (hub.may_name). 1 when named."""
         desc = self._offered.get(station)
-        if desc and not self.hub.descriptions.get(station):
+        if desc and not self.hub.descriptions.get(station) and self.hub.may_name(station, self.id):
             self.hub.descriptions[station] = desc
             return 1
         return 0

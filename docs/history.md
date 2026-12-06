@@ -4,6 +4,13 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-07 - 2.7.3: names per station, not per channel (security review)
+
+* The review of 2.7.2: one channel over a link was enough to name a whole station, so a sender
+  could name a station of this PC's own instrument by sending one made-up channel of it. Now
+  hub.may_name: a link names a station only when a channel of it comes over that link and none
+  from this PC's own sources (GCF and SeedLink). Test extended.
+
 ## 2026-12-07 - 2.7.2: a sending PC names only its own stations (security review)
 
 * Automated security review of 2.7.1: a sender's station list could name stations whose data come

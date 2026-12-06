@@ -443,6 +443,16 @@ class DataHub:
             self.buffers.pop(sid, None)
             self.summaries.pop(sid, None)
 
+    def may_name(self, station, source_id):
+        """True when another computer's link (source_id "net:..." / "slin:...") may give `station`
+        its name: at least one of its channels comes over that link and none from one of this PC's
+        own sources (an instrument, a Gecko) - a sender never names this PC's own stations, also
+        not by sending one made-up channel of them."""
+        with self.lock:
+            sources = {str(st.get("source") or "") for st in self.stats.values()
+                       if f"{st['net']}.{st['sta']}" == station}
+        return source_id in sources and all(s.startswith(("net:", "slin:")) for s in sources)
+
     def forget_source(self, source_id):
         """Forget the channels whose data came from one source (a computer removed from the Data
         links): they leave the channel list. Returns their ids. Recordings and the packets

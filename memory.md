@@ -59,6 +59,11 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   installed and running on this PC since 14:41; its daily update check works. Next update: raise the version, build,
   `python installer/publish.py --notes-file notes.md` (dry run first).
 
+* **2026-12-07 05:08 - 2.7.3 (local, NOT pushed): 2.7.2 + names per station (hub.may_name: a link names a
+  station only when a channel of it comes over that link and none from this PC's own sources).
+  454 passed, 1 skipped. Installer 69.0 MB, SHA-256
+  c1fa5bb934e9be4b9c9da2a2bbdacae9adebe53cd8a639d4d77a437111ad31ae - the one to install on both PCs.**
+
 * **2026-12-07 04:55 - 2.7.2 (local, NOT pushed): 2.7.1 + a sending PC names only the stations whose
   data come over its own link (SeedLink and GCF; security review). 454 passed, 1 skipped. Installer
   69.0 MB, SHA-256 4cd730d187eba1dc4419ded1f20bcde3b24ee3ea8d5aeb066595d78eeb39cb85 - the one to

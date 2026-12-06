@@ -388,12 +388,12 @@ class GcfReceiver(asyncio.DatagramProtocol):
             self._name_station(ip, station, (self.senders.get(ip) or {}).get("stations", {}).get(station))
 
     def _name_station(self, ip, station, site):
-        """A station name from a computer's status block, only for a station whose data come from
-        that computer (it never names another source's station) and that has no name yet."""
+        """A station name from a computer's status block, only for a station that has no name yet,
+        whose data come from that computer and none of whose channels come from this PC's own
+        sources (hub.may_name)."""
         if not site or self.hub.descriptions.get(station):
             return
-        if any(st.get("source") == SOURCE_PREFIX + ip and f"{st['net']}.{st['sta']}" == station
-               for st in self.hub.stats_snapshot().values()):
+        if self.hub.may_name(station, SOURCE_PREFIX + ip):
             self.hub.descriptions[station] = site
 
     def error_received(self, exc):

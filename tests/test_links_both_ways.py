@@ -437,6 +437,17 @@ def test_a_sender_names_only_the_stations_it_sends():
     for pkt in build_info_records(xml):              # asked again: still not the other source's station
         link._info_packet(pkt[2:8], pkt[8:])
     assert "XX.OWN" not in hub.descriptions
+    # not either by sending one made-up channel of this PC's own station
+    for r in mseed.encode_records("XX", "OWN", "00", "ZZZ", 100.0, time.time() - 30, list(range(500))):
+        link.feed(r)
+    for pkt in build_info_records(xml):
+        link._info_packet(pkt[2:8], pkt[8:])
+    assert "XX.OWN" not in hub.descriptions
+    # the same rule for GCF status blocks
+    rx = GcfReceiver(hub)
+    rx._name_station("10.0.0.5", "XX.OWN", "Spoofed")
+    assert "XX.OWN" not in hub.descriptions
+    assert hub.may_name("XX.ONE", f"slin:{LO}#abc123") and not hub.may_name("XX.OWN", f"slin:{LO}#abc123")
 
 
 def test_station_names_are_read_safely():
