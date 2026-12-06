@@ -585,7 +585,8 @@ class MainWindow(QMainWindow):
                     f"all data to other computers on the network\" (UDP port {inv['port']}).")
         text += "\n\nNo: this request is not shown again for 30 minutes."
         box = QMessageBox(QMessageBox.Question, "Data server", text, QMessageBox.Yes | QMessageBox.No, self)
-        box.setDefaultButton(QMessageBox.Yes)
+        box.setTextFormat(Qt.PlainText)      # the name comes from the network: never shown as markup
+        box.setDefaultButton(QMessageBox.No)  # Enter never switches anything on
         box.setAttribute(Qt.WA_DeleteOnClose)
 
         def answered(button, i=inv, b=box):

@@ -1124,6 +1124,7 @@ def test_data_server_finds_pcs_refuses_the_router_and_asks_the_user(qapp, window
     window._update_status(window.engine.status(), [])
     box = window.invite_box
     assert box is not None and "PC-1 (192.168.1.102)" in box.text() and "Receive it?" in box.text()
+    assert box.textFormat() == Qt.PlainText and box.defaultButton() is box.button(QMessageBox.No)
     window._update_status(window.engine.status(), [])
     assert window.invite_box is box
     box.button(QMessageBox.Yes).click()

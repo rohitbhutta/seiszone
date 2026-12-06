@@ -27,6 +27,7 @@ behind a router can still be typed by its address.
 import asyncio
 import json
 import logging
+import re
 import socket
 import time
 
@@ -42,6 +43,17 @@ FIND_SECONDS = 2.0
 MAX_STATIONS = 40          # stations listed in an answer (a datagram stays small)
 INVITE_EVERY = 600.0       # s: a PC is asked to switch something on at most this often
 DECLINE_KEEP = 1800.0      # s: after the user's No, the same request from that PC is not shown again
+
+
+NAME_MAX = 64
+_NAME_BAD = re.compile(r"[^\w .\-]")
+
+
+def clean_name(text):
+    """A computer / station name from the network, safe to show: letters, digits, space, "." "-"
+    "_" only, at most NAME_MAX characters (another computer could send markup or control
+    characters that would change what a question or a label says)."""
+    return _NAME_BAD.sub("", str(text or ""))[:NAME_MAX].strip()
 
 
 def here_packet(about):
@@ -65,6 +77,10 @@ def parse_here(data):
         return None
     if not isinstance(info, dict) or info.get("app") != "SeismoVerse":
         return None
+    info["name"] = clean_name(info.get("name"))
+    info["version"] = clean_name(info.get("version"))[:16]
+    info["stations"] = [clean_name(x) for x in (info.get("stations") or [])
+                        if isinstance(x, (str, int, float))][:MAX_STATIONS + 1]
     return info
 
 
@@ -91,6 +107,8 @@ def parse_invite(data):
         return None
     if not isinstance(info, dict) or info.get("app") != "SeismoVerse" or info.get("want") not in ("receive", "send"):
         return None
+    info["name"] = clean_name(info.get("name"))
+    info["version"] = clean_name(info.get("version"))[:16]
     try:
         info["port"] = int(info.get("port") or 1567)
     except (TypeError, ValueError):
@@ -180,12 +198,12 @@ def find(port=FIND_PORT, timeout=FIND_SECONDS, targets=None, broadcast=True, bin
                 if info is None or addr[0] in own and addr[0] not in [str(t if isinstance(t, str) else t[0])
                                                                       for t in targets or []]:
                     continue
-                found[addr] = {"ip": addr[0], "port": addr[1], "name": str(info.get("name") or ""),
-                               "version": str(info.get("version") or ""), "send": bool(info.get("send")),
+                found[addr] = {"ip": addr[0], "port": addr[1], "name": info["name"],
+                               "version": info["version"], "send": bool(info.get("send")),
                                "receive": bool(info.get("receive")),
                                "send_port": _port(info.get("send_port")),
                                "receive_port": _port(info.get("receive_port")),
-                               "stations": [str(x) for x in info.get("stations") or []],
+                               "stations": list(info["stations"]),
                                "channels": int(info.get("channels") or 0)}
     finally:
         s.close()

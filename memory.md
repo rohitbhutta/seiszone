@@ -54,7 +54,8 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   `python installer/publish.py --notes-file notes.md` (dry run first).
 
 * **2026-12-06 - 2.6.0 = two-PC link fixed + recording sample rates, on local branch
-  release/data-server-2.4.0, NOT pushed; 420 passed, 1 skipped; setup SHA-256 7b14afd3...f88d:**
+  release/data-server-2.4.0, NOT pushed; 420 passed, 1 skipped; setup SHA-256 a15d22f0...229b
+  (after the security fix: network names cleaned, question plain text, default No):**
   2.5.0 failed between the PCs because this PC sent to 192.168.1.1 (its Wi-Fi router) and PC 2's
   Receive was off; also a GCF encoder error every second and Windows UDP sockets going deaf after
   a closed port (netinfo.udp_socket fixes both kinds of socket). New: Find SeismoVerse PCs (UDP

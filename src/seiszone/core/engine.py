@@ -765,8 +765,10 @@ class Engine:
         if any(x["ip"] == ip and x["want"] == want for x in self.invites):
             return
         self._invite_seq += 1
-        self.invites.append({"id": self._invite_seq, "ip": ip, "want": want, "name": str(info.get("name") or ""),
-                             "version": str(info.get("version") or ""), "port": int(info["port"]), "time": now})
+        self.invites.append({"id": self._invite_seq, "ip": ip, "want": want,
+                             "name": peer_find.clean_name(info.get("name")),
+                             "version": peer_find.clean_name(info.get("version"))[:16], "port": int(info["port"]),
+                             "time": now})
         del self.invites[:-5]
         log.info("SeismoVerse on %s (%s) asks this PC to switch its %s on", info.get("name") or ip, ip,
                  "Receive" if want == "receive" else "Send")

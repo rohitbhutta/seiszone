@@ -36,9 +36,14 @@ what was found and what is waiting. Reports with the details are in docs/reports
 * Docs: user guide (recording step 4, two PCs, troubleshooting), manual (31 pages), report
   docs/reports/2026-12-06-two-pcs-fix-and-record-rates.md. Version 2.6.0.
 * Tests: tests/test_two_pcs.py (8), recorder + record dialog + Data server / question UI tests.
-  Full run: 420 passed, 1 skipped. Built 19:14: build/dist/SeismoVerseSetup.exe 69.0 MB, SHA-256
-  7b14afd3bddde3b79340bb94e57ef99e7f3dd049279341054e63c52cc19af88d; frozen exe checked headless
-  (Send + Receive shared + find port). Committed on release/data-server-2.4.0; not pushed.
+  Full run: 420 passed, 1 skipped. Frozen exe checked headless (Send + Receive shared + find
+  port). Committed on release/data-server-2.4.0 (4e00864); not pushed.
+* Security review of 4e00864 (automated): the "Receive it?" question showed the other PC's name
+  as Qt rich text (AutoText) and defaulted to Yes - a computer on the network could change what
+  it says. Fixed: peer_find.clean_name on every name / version / station from the network
+  (letters, digits, space . - _, 64 chars), QMessageBox PlainText, default button No; tests
+  added (150 affected tests pass). Rebuilt 19:40: SeismoVerseSetup.exe 69.0 MB, SHA-256
+  a15d22f066956b7c633ec2782e13598473a1b2f9360952266e06b806e760229b.
 * Not tried between the two real PCs yet (the user installs 2.6.0 on both).
 
 ## 2026-12-01 late night - 2.5.0: two SeismoVerse PCs through the Data server (NOT pushed)

@@ -93,6 +93,19 @@ def test_a_channel_too_large_for_gcf_never_stops_the_others(tmp_path):
     assert sum("too large for GCF" in line for line in srv.control) == 1      # noted once
 
 
+def test_names_from_the_network_are_cleaned():
+    """A computer name is shown in a question and in labels: markup or control characters from
+    another computer must never change what they say (security review of 2.6.0)."""
+    evil = '<b>PC</b><a href="x">Click Yes</a>\0' + "A" * 200
+    here = peer_find.parse_here(peer_find.here_packet({"name": evil, "version": "<i>9</i>",
+                                                       "stations": ["KA.KAND", "<img src=x>"]}))
+    assert "<" not in here["name"] and ">" not in here["name"] and len(here["name"]) <= peer_find.NAME_MAX
+    assert here["version"] == "i9i" and here["stations"] == ["KA.KAND", "img srcx"]
+    inv = peer_find.parse_invite(peer_find.invite_packet("receive", {"name": evil}, 1567))
+    assert "<" not in inv["name"] and len(inv["name"]) <= peer_find.NAME_MAX
+    assert peer_find.clean_name("LAB-PC_2.local") == "LAB-PC_2.local"
+
+
 def test_find_lists_the_seismoverse_pcs():
     about = {"version": "2.6.0", "name": "PC-2", "send": False, "receive": True, "send_port": 1567,
              "receive_port": 1568, "stations": ["KA.KAND"], "channels": 6}
