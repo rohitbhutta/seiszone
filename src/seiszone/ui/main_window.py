@@ -135,6 +135,7 @@ class MainWindow(QMainWindow):
         self.tray_available = False      # set by ui.app when a tray icon exists
         self.quit_callback = None        # set by ui.app: confirm, stop engine, quit
         self.dialogs = {}                # name -> open (non-blocking) dialog
+        self.invite_box = None           # the open question "another PC asks: switch Receive / Send on?"
         self.viewers = []                # open viewer windows (each a window of its own)
         self._quitting = False
         self._restored = False           # saved viewers opened again (at the first show)
@@ -353,6 +354,7 @@ class MainWindow(QMainWindow):
         label.setToolTip(tip)
 
     def _update_status(self, status, sessions):
+        self.ask_invite((status or {}).get("invites") or [])
         c = theme.COLORS
         srcs = list((status.get("sources") or {}).values())
         active = [s for s in srcs if not str(s.get("state", "")).lower().startswith(("stopped", "disabled"))]
@@ -567,6 +569,47 @@ class MainWindow(QMainWindow):
             dlg.reject()
         return self._open("export", lambda: ExportDialog(self.engine, self.config, self,
                                                          sids=sids, t0=t0, t1=t1))
+
+    def ask_invite(self, invites):
+        """Another SeismoVerse PC asks this one to switch Receive (it sends its data here) or Send
+        (it wants this PC's data) on: one question at a time; Yes switches it on (engine.answer_invite)."""
+        if self.invite_box is not None or not invites:
+            return None
+        inv = invites[0]
+        who = f"SeismoVerse on {inv.get('name') or inv['ip']} ({inv['ip']})"
+        if inv["want"] == "receive":
+            text = (f"{who} wants to send all its data to this PC.\n\nReceive it? Yes switches on Data server > "
+                    f"Receive > \"Receive data from other computers\" (UDP port {inv['port']}).")
+        else:
+            text = (f"{who} asks for all of this PC's data.\n\nSend it? Yes switches on Data server > Send > \"Send "
+                    f"all data to other computers on the network\" (UDP port {inv['port']}).")
+        text += "\n\nNo: this request is not shown again for 30 minutes."
+        box = QMessageBox(QMessageBox.Question, "Data server", text, QMessageBox.Yes | QMessageBox.No, self)
+        box.setDefaultButton(QMessageBox.Yes)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+
+        def answered(button, i=inv, b=box):
+            self.invite_box = None
+            self.answer_invite(i, b.standardButton(button) == QMessageBox.Yes)
+        box.buttonClicked.connect(answered)
+        box.rejected.connect(lambda i=inv: self.invite_box is not None and self.answer_invite(i, False, closed=True))
+        self.invite_box = box
+        box.open()
+        return box
+
+    def answer_invite(self, inv, yes, closed=False):
+        self.invite_box = None
+        try:
+            self.engine.answer_invite(inv["id"], yes)
+        except Exception:
+            log.exception("the answer to %s's request could not be applied", inv.get("ip"))
+        dlg = self.dialogs.get("data_server")
+        if dlg is not None and yes:
+            dlg.sync_switches()
+        if yes:
+            log.info("%s switched on at the request of %s", "Receive" if inv["want"] == "receive" else "Send",
+                     inv.get("name") or inv.get("ip"))
+        return yes
 
     def open_data_server(self):
         return self._open("data_server", lambda: DataServerWindow(self.engine, self.config, self), modal=False)

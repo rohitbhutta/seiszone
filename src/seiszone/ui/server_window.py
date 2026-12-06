@@ -26,6 +26,13 @@ the server is off, the window offers to switch it on (a computer added to a serv
 gets nothing - the reason nothing arrived before 2.4.0). SeedLink cannot send to a computer that
 did not ask, so the SeedLink tab has no Add: its programs connect by themselves.
 
+2.6.0: both GCF tabs have "Find SeismoVerse PCs" (core/peer_find.py): every SeismoVerse on this
+PC's networks whose Send or Receive is on, with its address, computer name and stations; one
+click sends to it or asks it. An address that cannot be another computer (this PC, its router -
+the user typed 192.168.1.1, the Wi-Fi router, and nothing arrived -, a network address) is
+refused with the reason (core/netinfo.py). For each computer added by hand the Clients list says
+what answers there: SeismoVerse that receives, SeismoVerse with Receive off, or nothing.
+
 Like the earlier viewer's My Server page: Packet format (datagram version 45 like the
 instruments, or 40), "Channels up to" (0 = status blocks only), a Time-out column (seconds left
 for a computer that pulls, "None" for one added by hand), Block Tx (the last datagrams sent,
@@ -33,7 +40,7 @@ with their numbers) beside Control.
 """
 
 import logging
-import socket
+import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer
@@ -42,6 +49,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
+from ..core import netinfo, peer_find
 from ..core.gcf_receiver import RECEIVING
 from ..core.gcf_server import DEFAULT_PORT, DEFAULT_PROTOCOL, client_list, parse_client
 from . import theme
@@ -54,20 +62,130 @@ PROTOCOLS = ((45, "Version 45 - like the instruments (recommended)"),
              (40, "Version 40 - for older receivers"))
 SL_COLUMNS = ("Client", "Stations", "Connected since", "Packets sent")
 RX_COLUMNS = ("Computer", "How", "State", "Stations", "Channels", "Blocks", "Last data")
+FOUND_COLUMNS = ("Computer", "Name", "Send", "Receive", "Stations")
+CHECK_TEXT = {"receiving": "SeismoVerse {name} - receives", "receive off": "SeismoVerse {name} - its Receive is OFF",
+              "no answer": "no SeismoVerse answers here", "checking": "checking..."}
 TAB_GCF, TAB_RECEIVE, TAB_SEEDLINK = range(3)
 WHEN = "%d-%m-%Y %H:%M:%S"
 
 
 def local_addresses():
-    """IPv4 addresses of this PC (other computers type one of them), loopback left out."""
-    out = []
+    """IPv4 addresses of this PC (other computers type one of them), the local network's first."""
     try:
-        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
-            if not ip.startswith("127.") and ip not in out:
-                out.append(ip)
-    except OSError:
-        pass
-    return out
+        return netinfo.local_addresses()
+    except Exception:  # noqa: BLE001 - only a hint for the user
+        log.exception("this PC's addresses could not be read")
+        return []
+
+
+class FindBox(QWidget):
+    """"Find SeismoVerse PCs": the SeismoVerse PCs on this PC's networks (core/peer_find.py) in a
+    list, and a button that uses the selected one (send to it / ask it). find(results=...) shows
+    given results at once (tests, screenshots); without, the network is asked in a background
+    thread (about 2 s) and the list is filled when the answers are in."""
+
+    def __init__(self, use_text, on_use, port, parent=None):
+        super().__init__(parent)
+        self.on_use = on_use
+        self.port = port                       # fn() -> the GCF port to ask
+        self.results = []
+        self._box = None
+        self.button = QPushButton("Find SeismoVerse PCs")
+        self.button.setToolTip("Asks every SeismoVerse (2.6.0 or newer) on this PC's networks for its address, "
+                               "computer name, stations and whether its Send / Receive is on (about 2 seconds)")
+        self.button.setAutoDefault(False)
+        self.button.clicked.connect(lambda _=False: self.find())
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        self.state.setStyleSheet(f"color: {theme.COLORS['muted']};")
+        self.table = _table(FOUND_COLUMNS)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setMaximumHeight(130)
+        head = self.table.horizontalHeader()
+        for col in range(len(FOUND_COLUMNS)):
+            head.setSectionResizeMode(col, QHeaderView.Stretch if col == 4 else QHeaderView.ResizeToContents)
+        self.table.hide()
+        self.table.cellDoubleClicked.connect(lambda *_: self.use())
+        self.use_button = QPushButton(use_text)
+        self.use_button.setAutoDefault(False)
+        self.use_button.clicked.connect(lambda _=False: self.use())
+        self.use_button.hide()
+        self.timer = QTimer(self)
+        self.timer.setInterval(100)
+        self.timer.timeout.connect(self._poll)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.button)
+        row.addWidget(self.state, 1)
+        row.addWidget(self.use_button)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(row)
+        lay.addWidget(self.table)
+
+    def find(self, results=None):
+        if results is not None:
+            self.show_results(results)
+            return
+        if self._box is not None:
+            return
+        self._box = {}
+        port = int(self.port() or DEFAULT_PORT)
+        box = self._box
+
+        def work():
+            try:
+                box["r"] = peer_find.find(port)
+            except Exception as e:  # noqa: BLE001 - shown to the user
+                box["e"] = str(e)
+        threading.Thread(target=work, name="seismoverse-find", daemon=True).start()
+        self.button.setEnabled(False)
+        self.state.setText("Asking the network...")
+        self.timer.start()
+
+    def _poll(self):
+        box = self._box
+        if box is None or not ("r" in box or "e" in box):
+            return
+        self.timer.stop()
+        self._box = None
+        self.button.setEnabled(True)
+        if "e" in box:
+            self.state.setText(f"Could not ask the network: {box['e']}")
+            return
+        self.show_results(box["r"])
+
+    def show_results(self, results):
+        self.results = list(results)
+        rows = [(r["ip"], r.get("name", ""),
+                 f"on (port {r.get('send_port') or DEFAULT_PORT})" if r.get("send") else "off",
+                 f"on (port {r.get('receive_port') or DEFAULT_PORT})" if r.get("receive") else "off",
+                 ", ".join(r.get("stations") or []) or "-")
+                for r in self.results]
+        _fill(self.table, rows)
+        self.table.setVisible(bool(rows))
+        self.use_button.setVisible(bool(rows))
+        if rows:
+            self.table.selectRow(0)
+            n = len(rows)
+            self.state.setText(f"{n} SeismoVerse PC{'s' if n != 1 else ''} found. Select one, then click the button.")
+        else:
+            self.state.setText("No SeismoVerse PC answered. Is SeismoVerse (2.6.0 or newer) running on the other PC, "
+                               "on the same network? A PC behind another router is not found this way: type its "
+                               "address (shown on that PC in Data server > Receive).")
+
+    def selected(self):
+        rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
+        return self.results[rows[0].row()] if rows and rows[0].row() < len(self.results) else None
+
+    def use(self):
+        r = self.selected()
+        if r is not None:
+            self.on_use(r)
+
+    def done(self):
+        self.timer.stop()
 
 
 def _scrolling(page):
@@ -172,6 +290,11 @@ class DataServerWindow(QDialog):
         self.resize(760, 600)
         c = theme.COLORS
         self._ips = local_addresses()
+        try:
+            self._nets, self._routers = netinfo.local_networks(), netinfo.gateways()
+        except Exception:  # noqa: BLE001 - the checks are a help only
+            log.exception("this PC's networks could not be read")
+            self._nets, self._routers = [], []
         self._lines = None
         self._tx_lines = None
         self._sl_lines = None
@@ -297,10 +420,12 @@ class DataServerWindow(QDialog):
         self.add_note = QLabel()
         self.add_note.setWordWrap(True)
         self.add_note.hide()
+        self.send_find = FindBox("Send to this PC", self._send_to_found, self._find_port)
         lay = QVBoxLayout(w)
         lay.addLayout(form)
         lay.addWidget(self.state)
         lay.addWidget(self.how)
+        lay.addWidget(self.send_find)
         lay.addLayout(add_row)
         lay.addWidget(self.add_note)
         lay.addWidget(QLabel("Clients"))
@@ -384,10 +509,12 @@ class DataServerWindow(QDialog):
         self.rx_hint.setWordWrap(True)
         self.rx_hint.setStyleSheet(f"color: {theme.COLORS['muted']};")
         self.rx_control = _log_box()
+        self.rx_find = FindBox("Ask this PC for its data", self._ask_found, self._find_port)
         lay = QVBoxLayout(w)
         lay.addLayout(form)
         lay.addWidget(self.rx_state)
         lay.addWidget(self.rx_how)
+        lay.addWidget(self.rx_find)
         lay.addLayout(ask_row)
         lay.addWidget(self.ask_note)
         lay.addWidget(QLabel("Computers"))
@@ -535,6 +662,10 @@ class DataServerWindow(QDialog):
         except ValueError as e:
             self._show_error(str(e))
             return False
+        problem = netinfo.address_problem(ip, allow_broadcast=True, nets=self._nets, routers=self._routers)
+        if problem:
+            self._show_error(problem)
+            return False
         key = f"{ip}:{port}"
         fixed = self._fixed()
         if key in fixed:
@@ -551,7 +682,8 @@ class DataServerWindow(QDialog):
             self.apply()
             st = {"listening": True}
         if st.get("listening"):
-            self.add_note.setText(f"{key} added: it gets all data from now on.")
+            self.add_note.setText(f"{key} added: it gets all data from now on. The Clients list shows what answers "
+                                  "there within seconds (SeismoVerse that receives, or not).")
             self.add_note.setStyleSheet(f"color: {c['ok']};")
         else:
             self.add_note.setText(f"{key} added. It gets data once the GCF server is on: tick \"Send all data to "
@@ -559,6 +691,43 @@ class DataServerWindow(QDialog):
             self.add_note.setStyleSheet(f"color: {c['warn']};")
         self.add_note.show()
         return True
+
+    def _find_port(self):
+        return (self.config.get("find") or {}).get("port") or peer_find.FIND_PORT
+
+    def _send_to_found(self, r):
+        """Send to a PC found by "Find SeismoVerse PCs" (Send tab), on the port it receives on."""
+        port = r.get("receive_port") or DEFAULT_PORT
+        self.add_ip.setText(r["ip"])
+        self.add_port.setText(str(port))
+        if not self.add_client():
+            return False
+        if not r.get("receive"):
+            self.add_note.setText(f"{r['ip']}:{port} added. Its Receive is off: {r.get('name') or 'that PC'} is asked to "
+                                  "switch it on - click Yes there (or tick Data server > Receive > \"Receive data "
+                                  "from other computers\" there).")
+            self.add_note.setStyleSheet(f"color: {theme.COLORS['warn']};")
+        return True
+
+    def _ask_found(self, r):
+        """Ask a PC found by "Find SeismoVerse PCs" for its data (Receive tab), on its Send port."""
+        port = r.get("send_port") or DEFAULT_PORT
+        self.ask_ip.setText(r["ip"])
+        self.ask_port.setText(str(port))
+        if not self.add_server():
+            return False
+        if not r.get("send"):
+            self._ask_note(f"{r['ip']}:{port} added. Its Send is off: {r.get('name') or 'that PC'} is asked to switch it "
+                           "on - click Yes there (or tick Data server > Send > \"Send all data to other computers on "
+                           "the network\" there).", theme.COLORS["warn"])
+        return True
+
+    def sync_switches(self):
+        """Tick Send / Receive as the settings say now (they were switched on at another PC's request)."""
+        self.enabled.setChecked(bool((self.config.get("gcf_server") or {}).get("enabled")))
+        self.rx_enabled.setChecked(bool((self.config.get("gcf_client") or {}).get("enabled")))
+        for box, section in ((self.port, "gcf_server"), (self.rx_port, "gcf_client")):
+            box.setText(str((self.config.get(section) or {}).get("port") or DEFAULT_PORT))
 
     def ask_switch_on(self, key):
         """True when the user wants the GCF server switched on now (it is off, so the computer just
@@ -661,8 +830,10 @@ class DataServerWindow(QDialog):
         if key in asked:
             self._show_error(f"{key} is already in the list.", TAB_RECEIVE)
             return False
-        if ip in self._ips:
-            self._show_error(f"{ip} is this PC: type the other computer's address.", TAB_RECEIVE)
+        problem = netinfo.address_problem(ip, allow_broadcast=False, nets=self._nets,
+                                          routers=self._routers + [x for x in self._ips if x not in self._routers])
+        if problem:
+            self._show_error(problem, TAB_RECEIVE)
             return False
         self.error.hide()
         self._save_asked(asked + [key])
@@ -794,7 +965,7 @@ class DataServerWindow(QDialog):
             since = time.strftime(WHEN, time.localtime(p.get("since") or 0))
             if p.get("fixed"):
                 rows.append((addr, f"{p.get('params', '')} (added by hand)", "None", since,
-                             "sent without asking", str(p.get("blocks", 0))))
+                             self._check_text(addr, p.get("check")), str(p.get("blocks", 0))))
             else:
                 rows.append((addr, p.get("params", ""), f"{float(left or 0):.0f} s" if left is not None else "-",
                              since, f"{float(p.get('idle') or 0):.0f} s ago", str(p.get("blocks", 0))))
@@ -849,7 +1020,8 @@ class DataServerWindow(QDialog):
             x = by_ip.get(ip) or {}
             a = states.get(addr) or {}
             state = a.get("state") or ("waiting: receiving is off" if not st.get("listening") else "asking")
-            rows.append((addr, "asked by this PC", state, _stations_text(x.get("stations")),
+            how = "asked by this PC" + (f" - {a['name']}" if a.get("name") else "")
+            rows.append((addr, how, state, _stations_text(x.get("stations")),
                          str(x.get("channels", 0)), str(x.get("blocks", 0)), _age(x.get("last"), now)))
             shown.add(ip)
         for x in senders:
@@ -866,6 +1038,19 @@ class DataServerWindow(QDialog):
                     self.rx_computers.selectRow(r)
                     break
         self._rx_lines = _show_lines(self.rx_control, st.get("control") or [], self._rx_lines)
+
+    def _check_text(self, addr, check):
+        """What answers at a computer added by hand (Send tab, Last request column)."""
+        ip = addr.rsplit(":", 1)[0]
+        if ip in self._routers:
+            return "this is the ROUTER - select it and click Remove"
+        if ip in self._ips or ip.startswith("127."):
+            return "this is this PC - select it and click Remove"
+        if ip.endswith(".255"):
+            return "sent to the whole network"
+        check = check or {}
+        name = f"on {check['name']}" if check.get("name") else ""
+        return CHECK_TEXT.get(check.get("state"), "sent without asking").format(name=name).replace("  ", " ")
 
     def _refresh_seedlink(self, st):
         c = theme.COLORS
@@ -894,4 +1079,6 @@ class DataServerWindow(QDialog):
 
     def done(self, result):
         self.timer.stop()
+        self.send_find.done()
+        self.rx_find.done()
         super().done(result)

@@ -4,6 +4,13 @@ that pulls from a Guralp digitiser or from the earlier viewer's own server (conf
 default port 1567, off until the user switches it on - the earlier viewer on the same PC uses
 that port too, and only one program can own it).
 
+2.6.0: the server answers "SVFIND" (core/peer_find.py: who is here?) and asks every computer
+added by hand the same every CHECK_EVERY s, so the Clients list says what is at that address:
+another SeismoVerse that receives, one whose Receive is off, or nothing that answers (a wrong
+address such as the router: the user's case on 2026-12-06). A block whose samples or their
+differences do not fit 32 bits (a broken channel) is not sent - noted once per channel - so one
+channel can never stop the others or the status blocks (it did in 2.5.0: an error every second).
+
 The receiver of this PC can share the socket (attach): the server answers the requests
 (GCFPING, GCFSEND, GCFSTOP) and hands every other datagram - data that other computers send to
 this PC, and their answers - to self.receiver. Data arriving while nothing receives is noted
@@ -68,12 +75,13 @@ import ipaddress
 import logging
 import math
 import re
+import struct
 import time
 
 import numpy as np
 
 from .. import VERSION
-from . import gcf
+from . import gcf, netinfo, peer_find
 
 log = logging.getLogger("seiszone")
 
@@ -84,6 +92,8 @@ BLOCK_SECONDS = 2            # longest block (at most 250 samples)
 MAX_PIECES = 4               # pieces of one channel open at once (live + backfill)
 PIECE_IDLE = 30.0            # s: a piece not continued for this long is sent as it is
 CONTROL_LINES = 200          # control log lines kept for the user interface
+CHECK_EVERY = 15.0           # s between the "who is there?" questions to a computer added by hand
+NO_ANSWER_AFTER = 35.0       # s without an answer before it says "no SeismoVerse answers"
 TX_LINES = 200               # datagrams listed in Block Tx
 DEFAULT_PORT = 1567          # the usual GCF UDP port (also of a client added by hand)
 DEFAULT_PROTOCOL = 45        # datagram version (gcf.scream_packet): 45 like the instruments, or 40
@@ -199,7 +209,15 @@ class GcfServer(asyncio.DatagramProtocol):
         self.protocol = protocol if protocol in gcf.SCREAM_VERSIONS else DEFAULT_PROTOCOL
         self.transport = None
         self.receiver = None         # GcfReceiver sharing this socket (gets the datagrams that are not requests)
+        self.about = None            # fn() -> dict: what this PC answers to "SVFIND" (engine)
+        self.find_port = peer_find.FIND_PORT     # where other SeismoVerse PCs answer "who is there?"
+        self._invited = {}           # (ip, port) -> time this server last asked it to switch Receive on
+        self.answers = {}            # (ip, port) of a computer added by hand -> (time, its SVHERE dict)
+        self._last_check = 0.0
+        self._bad = {}               # sid -> blocks not sent (values too large for GCF)
+        self._last_error_log = 0.0
         self._unheard = set()        # computers whose data arrived while nothing received them (noted once)
+        self._checks_started = time.time()
         self.clients = {}            # (ip, port) -> {"params", "since", "last", "blocks", "fixed"}
         self.control = []            # [text] like the earlier viewer's Control box
         self.tx = collections.deque(maxlen=TX_LINES)   # [text] like the earlier viewer's Block Tx box
@@ -220,8 +238,8 @@ class GcfServer(asyncio.DatagramProtocol):
     async def open(self, bind, port):
         loop = asyncio.get_running_loop()
         # broadcast allowed: a computer added by hand may be 255.255.255.255 or 192.168.0.255
-        self.transport, _p = await loop.create_datagram_endpoint(lambda: self, local_addr=(bind, port),
-                                                                 allow_broadcast=True)
+        sock = netinfo.udp_socket(bind, port, broadcast=True)    # never deaf after a closed port
+        self.transport, _p = await loop.create_datagram_endpoint(lambda: self, sock=sock)
         self.hub.add_listener(self.on_record)
         self._house = asyncio.ensure_future(self._housekeeping())
         return self.transport.get_extra_info("sockname")[1]
@@ -247,6 +265,15 @@ class GcfServer(asyncio.DatagramProtocol):
         # a request is a short text; anything longer is data (a block may start with "GCF" too)
         cmd = bytes(data[:64]).strip(b" \t\r\n\0").upper() if len(data) <= 64 else b""
         now = time.time()
+        if peer_find.is_find(data):                  # who is here? (Find SeismoVerse PCs / a check)
+            self._send(peer_find.here_packet(self._about()), addr)
+            return
+        info = peer_find.parse_here(data)
+        if info is not None:                         # the answer of a computer this server checks
+            self._answered(addr, info, now)
+            if self.receiver is not None:            # or of one the receiver asks for data
+                self.receiver.here(addr, info, now)
+            return
         if not cmd.startswith((b"GCFPING", b"GCFSEND", b"GCFSTOP")):
             if self.receiver is not None:
                 self.receiver.datagram_received(data, addr)      # data of another computer, or its answer
@@ -299,6 +326,69 @@ class GcfServer(asyncio.DatagramProtocol):
         # Windows reports an ICMP "port unreachable" (a client that went away) on the next receive
         log.debug("GCF server: %s", exc)
 
+    def _about(self):
+        try:
+            info = dict(self.about() if self.about else {})
+        except Exception:  # noqa: BLE001 - an answer must never break the server
+            info = {}
+        info.setdefault("version", VERSION)
+        info.setdefault("send", True)
+        info.setdefault("receive", self.receiver is not None)
+        return info
+
+    def _answered(self, addr, info, now):
+        """An answer to the "who is there?" question this server asks the computers added by hand.
+        A SeismoVerse whose Receive is off is asked to switch it on (its user answers there)."""
+        key = addr if addr in self.clients else next((a for a in self.clients if a[0] == addr[0]
+                                                      and self.clients[a].get("fixed")), None)
+        if key is None:
+            return
+        before = self.answers.get(key)
+        if not info.get("receive") and now - self._invited.get(key, 0.0) >= peer_find.INVITE_EVERY:
+            self._invited[key] = now
+            self._send(peer_find.invite_packet("receive", self._about(), key[1]), (key[0], self.find_port))
+            self._note(f"Asked SeismoVerse on {info.get('name') or key[0]} to switch its Receive on (port {key[1]}): "
+                       "its user answers there")
+            log.info("GCF server: asked %s to switch its Receive on", key[0])
+        self.answers[key] = (now, info)
+        was = before[1].get("receive") if before else None
+        if was != bool(info.get("receive")) or before is None or now - before[0] > NO_ANSWER_AFTER:
+            name = info.get("name") or "another PC"
+            if info.get("receive"):
+                self._note(f"{key[0]}:{key[1]} is SeismoVerse on {name}: it receives the data")
+            else:
+                self._note(f"{key[0]}:{key[1]} is SeismoVerse on {name}, but its Receive is off: tick \"Receive "
+                           "data from other computers\" there (Data server > Receive)")
+
+    def check_state(self, addr, now=None):
+        """What answered at a computer added by hand: {"state": "receiving" | "receive off" |
+        "no answer" | "checking", "name", "version"}."""
+        now = time.time() if now is None else now
+        c = self.clients.get(addr) or {}
+        got = self.answers.get(addr)
+        if got and now - got[0] <= NO_ANSWER_AFTER:
+            info = got[1]
+            return {"state": "receiving" if info.get("receive") else "receive off",
+                    "name": str(info.get("name") or ""), "version": str(info.get("version") or "")}
+        since = max(c.get("since", now), self._checks_started)
+        return {"state": "no answer" if now - since > NO_ANSWER_AFTER else "checking", "name": "", "version": ""}
+
+    def _check(self, now):
+        """Ask every computer added by hand who is there (not the broadcast addresses)."""
+        self._last_check = now
+        for addr, c in list(self.clients.items()):
+            if c.get("fixed") and not addr[0].endswith(".255"):
+                # to the find port only: a receiver of another program never gets this question
+                self._send(peer_find.FIND, (addr[0], self.find_port))
+            st = self.check_state(addr, now)["state"] if c.get("fixed") else None
+            if st == "no answer" and c.get("check") != st:
+                self._note(f"{addr[0]}:{addr[1]}: no SeismoVerse answers at this address. Is it the right computer "
+                           "(not the router), is SeismoVerse running there with Receive on? (Another program "
+                           "that receives GCF does not answer this question.)")
+                log.warning("GCF server: no SeismoVerse answers at %s:%d", addr[0], addr[1])
+            if c.get("fixed"):
+                c["check"] = st
+
     def _send(self, data, addr):
         if self.transport is not None:
             try:
@@ -328,7 +418,8 @@ class GcfServer(asyncio.DatagramProtocol):
         # earlier viewer's Time-out column: a count-down for pull clients, "None" for push clients)
         return [{"address": f"{a[0]}:{a[1]}", "params": c["params"], "since": c["since"],
                  "idle": now - c["last"], "blocks": c["blocks"], "fixed": bool(c.get("fixed")),
-                 "timeout": None if c.get("fixed") else max(0.0, CLIENT_TIMEOUT - (now - c["last"]))}
+                 "timeout": None if c.get("fixed") else max(0.0, CLIENT_TIMEOUT - (now - c["last"])),
+                 "check": self.check_state(a, now) if c.get("fixed") else None}
                 for a, c in list(self.clients.items())]
 
     def set_fixed(self, addrs):
@@ -361,6 +452,8 @@ class GcfServer(asyncio.DatagramProtocol):
             added = True
         if added:
             self._status_sent.clear()          # the new client gets every station's status at once
+            if self.transport is not None:
+                self._check(now)               # and is asked at once who is there
         if not self.clients:
             self._channels.clear()
 
@@ -409,10 +502,25 @@ class GcfServer(asyncio.DatagramProtocol):
     def _emit(self, ch, piece, everything=False):
         while len(piece.buf) >= ch.n or (everything and len(piece.buf)):
             n = min(ch.n, len(piece.buf))
-            self._broadcast(gcf.encode_block(ch.ids[0], ch.ids[1], piece.t, ch.rate, piece.buf[:n]), ch.name,
-                            f"{ch.ids[0]:>6} {ch.ids[1]:>6}  {_utc(piece.t)}  {ch.rate:g} sps  {n} samples")
+            try:
+                block = gcf.encode_block(ch.ids[0], ch.ids[1], piece.t, ch.rate, piece.buf[:n])
+            except (struct.error, ValueError, OverflowError) as e:
+                block = None                   # samples or their steps beyond 32 bits: not GCF
+                self._not_fit(ch.sid, e)
+            if block is not None:
+                self._broadcast(block, ch.name,
+                                f"{ch.ids[0]:>6} {ch.ids[1]:>6}  {_utc(piece.t)}  {ch.rate:g} sps  {n} samples")
             piece.buf = piece.buf[n:]
             piece.t += n / ch.rate
+
+    def _not_fit(self, sid, err):
+        k = self._bad.get(sid, 0)
+        self._bad[sid] = k + 1
+        if k == 0:
+            self._note(f"{sid}: a block was not sent - its values are too large for GCF (32 bits). Such blocks "
+                       "of this channel are left out; the other channels are not affected")
+            log.warning("GCF server: %s has values too large for a GCF block (%s) - such blocks are not sent",
+                        sid, err)
 
     def _flush(self, ch, piece):
         self._emit(ch, piece, everything=True)
@@ -507,13 +615,20 @@ class GcfServer(asyncio.DatagramProtocol):
         return text
 
     # ------------------------------------------------------------------ housekeeping
+    def _log_error(self, text):
+        """log.exception at most once a minute (2.5.0 wrote one every second and filled the log)."""
+        now = time.time()
+        if now - self._last_error_log >= 60.0:
+            self._last_error_log = now
+            log.exception(text)
+
     async def _housekeeping(self):
         while True:
             await asyncio.sleep(1.0)
             try:
                 self.tick()
             except Exception:  # noqa: BLE001
-                log.exception("GCF server housekeeping failed")
+                self._log_error("GCF server housekeeping failed")
 
     def tick(self, now=None):
         now = time.time() if now is None else now
@@ -527,11 +642,17 @@ class GcfServer(asyncio.DatagramProtocol):
             self._stations.clear()
             self._save_ids()
             return
+        if now - self._last_check >= CHECK_EVERY:
+            self._check(now)
         for ch in list(self._channels.values()):
             for p in list(ch.pieces):
                 if now - p.used > PIECE_IDLE:
-                    self._flush(ch, p)
-                    ch.pieces.remove(p)
+                    if p in ch.pieces:
+                        ch.pieces.remove(p)        # first: a failure below never repeats every second
+                    try:
+                        self._flush(ch, p)
+                    except Exception:  # noqa: BLE001 - one channel never stops the others
+                        self._log_error(f"GCF server: {ch.sid} could not be sent")
         for station, sid in sorted(self._stations.items()):     # also stations whose channels are not sent
             if now - self._status_sent.get(station, 0.0) >= STATUS_EVERY:
                 self._status_sent[station] = now

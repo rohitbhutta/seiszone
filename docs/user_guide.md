@@ -373,10 +373,18 @@ Start a recording:
 1. Name: any name, for example "Kumari March 2026".
 2. Folder: where the files go. Default: `Documents\SeismoVerse\Recordings`.
 3. Channels: **all channels** (also channels that appear later, e.g. a Gecko that connects
-   tomorrow), or a list you choose.
-4. File length: 15, 30 or 60 minutes. Files start on the clock (UTC), e.g. 10:00, 11:00.
-5. Files: one file per channel, or one file per station with all its channels.
-6. Click **Start recording**.
+   tomorrow), or a list you choose. The list shows each channel's sample rate.
+4. **Sample rates** (like the earlier viewer's "Auto Record - High / Low Sample Rates"):
+   **All sample rates**; **High sample rates: from N sps** (default 20: 20 sps and more, e.g. the
+   200 sps channels); **Low sample rates: below N sps** (e.g. the 5 sps channels); or **Only these
+   sample rates** with one box per rate SeismoVerse has now (e.g. 200 sps, 100 sps, 5 sps). With
+   "All channels" the recording keeps this choice, also for channels that appear later; with "Only
+   the channels ticked below" the choice ticks the channels of those rates. Nothing is resampled:
+   every channel is recorded at the rate its instrument sends (the rates are set in the
+   instrument, as on the earlier viewer).
+5. File length: 15, 30 or 60 minutes. Files start on the clock (UTC), e.g. 10:00, 11:00.
+6. Files: one file per channel, or one file per station with all its channels.
+7. Click **Start recording**.
 
 Where the files go:
 
@@ -473,22 +481,34 @@ earlier viewer's Network Control ("My Server" and "My Client" pages). It has thr
   never touched. "off (memory only)" keeps only the last 1-2 hours, in memory. Below 2 GB free
   disk space the buffer pauses until there is room again.
 
-**Two SeismoVerse PCs (2.5.0).** PC 1 has the instruments, PC 2 should show the same channels.
+**Two SeismoVerse PCs (2.5.0, easier in 2.6.0).** PC 1 has the instruments, PC 2 should show the
+same channels. Both PCs need SeismoVerse 2.6.0 or newer, on the same network (same Wi-Fi or
+router).
 
 1. On **PC 1**: Data server > **Send**: tick **Send all data to other computers on the network
    (GCF over UDP)** and press **Apply**.
-2. On **PC 2**: Data server > **Receive**: tick **Receive data from other computers (GCF over
-   UDP)** and press **Apply**.
-3. Then one of the two (both together also work; every block is used once):
-   * **PC 1 sends without being asked**: on PC 1, Send > **Send to a computer**: type PC 2's IP
-     address (Port empty = 1567) and click **Add**;
-   * **PC 2 asks for the data**: on PC 2, Receive > **Ask a computer for its data**: type PC 1's IP
-     address and click **Add**. PC 2 asks again every 20 seconds; Remove tells PC 1 to stop.
+2. Still on PC 1, Send tab: click **Find SeismoVerse PCs**. After about 2 seconds the list shows
+   every SeismoVerse PC on the network with its **address**, **computer name**, whether its Send /
+   Receive is on, and its stations. Select PC 2 and click **Send to this PC**.
+3. If PC 2's Receive is off, **PC 2 asks its user**: "SeismoVerse on PC-1 (192.168.1.102) wants to
+   send all its data to this PC. Receive it?" Click **Yes** on PC 2. (Or tick Data server >
+   Receive > **Receive data from other computers** on PC 2 yourself.)
+4. The other way round also works: on PC 2, Receive tab > **Find SeismoVerse PCs**, select PC 1,
+   **Ask this PC for its data** (PC 1's user is asked to switch Send on if it is off). Typing the
+   address by hand in **Send to a computer** / **Ask a computer for its data** works as before.
 4. Within seconds PC 2's Receive tab lists PC 1 under **Computers** (How, State **receiving**,
    Stations with their site names, Channels, Blocks, Last data); the Sources panel has a row
    **Receive :1567** with PC 1 under it, and the status bar shows **Receive :1567 - 1 computer**.
    The channels keep their own names (KA.KAND.0J.HNZ on PC 1 is KA.KAND.0J.HNZ on PC 2): open them
    in a viewer, record them, and PC 2's own servers send them on.
+
+PC 1's Clients list says for each computer added by hand what answers at that address:
+**SeismoVerse on PC-2 - receives**, **SeismoVerse on PC-2 - its Receive is OFF**, **no SeismoVerse
+answers here** (wrong address, SeismoVerse not running there, or a firewall), or **this is the
+ROUTER - select it and click Remove**. Addresses that cannot be the other PC (this PC, its router
+such as 192.168.1.1, a network address) are refused with the reason. Every SeismoVerse answers
+"Find" on UDP port **15670** (also with Send and Receive off); the installer's firewall rule
+already allows it.
 
 Good to know: both PCs may send and receive on the same port 1567 at once (one port does both,
 like the earlier viewer). A channel PC 2 already receives from its own instrument is not taken
@@ -568,6 +588,17 @@ File > Quit) stops SeismoVerse completely. Running recordings then pause and con
 SeismoVerse starts again.
 
 ## 13. Troubleshooting
+
+**The other SeismoVerse PC gets nothing (Block Tx counts blocks, but nothing arrives)**
+
+* Look at PC 1's Data server > Send > Clients, column **Last request**: "this is the ROUTER" or
+  "no SeismoVerse answers here" means the address is wrong. 192.168.1.1 (or x.x.x.1 / x.x.x.254)
+  is usually the router, not a PC. Remove it, then click **Find SeismoVerse PCs** and **Send to
+  this PC** (or type the address PC 2 shows at the top of its Receive tab).
+* "its Receive is OFF": on PC 2 click **Yes** on the question, or tick Data server > Receive >
+  **Receive data from other computers**. PC 2's status bar then shows **Receive :1567**.
+* Find shows nothing: both PCs must run SeismoVerse 2.6.0 or newer on the same network. A Wi-Fi
+  with "client isolation" (guest networks) does not let PCs reach each other at all.
 
 **A Fortimus (or other SeedLink server) shows no data (amber or red)**
 

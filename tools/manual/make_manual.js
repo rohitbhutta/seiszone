@@ -8,7 +8,7 @@ const {
 } = require("docx");
 
 const [SHOTS, ICON, OUT] = process.argv.slice(2);
-const VERSION = "2.5.0";
+const VERSION = "2.6.0";
 const TEAL = "1F8A7E";
 const DARK = "1B2A33";
 const MUTED = "5B6B73";
@@ -318,7 +318,8 @@ IMG("05_record.png", "The Recordings window: running recordings (top) and a new 
 STEPS([
   "**Name**: any name, for example \"Kumari March 2026\".",
   "**Folder**: where the files go. Default: `Documents\\SeismoVerse\\Recordings`.",
-  "**Channels**: all channels (also channels that appear later), or only the channels you tick.",
+  "**Channels**: all channels (also channels that appear later), or only the channels you tick. The list shows each channel's sample rate.",
+  "**Sample rates** (like the earlier viewer's Auto Record for high / low sample rates): **All sample rates**, **High sample rates: from N sps** (default 20), **Low sample rates: below N sps**, or **Only these sample rates** with one box per rate (for example 200 sps, 100 sps, 5 sps). With all channels the recording keeps this choice, also for new channels; with the channels you tick it ticks the channels of those rates. Nothing is resampled: each channel is recorded at the rate its instrument sends.",
   "**File length**: 15, 30 or 60 minutes. Files start on the clock (UTC), for example 10:00, 11:00.",
   "**Files**: one file per channel, or one file per station with all its channels.",
   "Click **Start recording**.",
@@ -360,13 +361,14 @@ BULLETS([
   "**Keep on disk** (default **2 days**): every packet is also kept on disk, so a computer that was switched off for hours - even while SeismoVerse restarted - gets everything it missed when it connects again. It uses about 1.5 GB per day with 38 instruments. Old files are removed by themselves; your recordings are never touched.",
 ]);
 H2("Two SeismoVerse PCs (Send and Receive)");
-P("PC 1 has the instruments; PC 2 should show the same channels. This works like the earlier viewer's Network Control: **Send** is its My Server page, **Receive** its My Client page.");
+P("PC 1 has the instruments; PC 2 should show the same channels. This works like the earlier viewer's Network Control: **Send** is its My Server page, **Receive** its My Client page. Both PCs need SeismoVerse 2.6.0 or newer on the same network.");
 STEPS([
   "On **PC 1**: Data server > **Send - GCF over UDP**: tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**.",
-  "On **PC 2**: Data server > **Receive - GCF over UDP**: tick **Receive data from other computers (GCF over UDP)** and press **Apply**.",
-  "Then either on PC 1, **Send to a computer**: type **PC 2's IP address** and click **Add** (PC 1 sends without being asked), or on PC 2, **Ask a computer for its data**: type **PC 1's IP address** and click **Add** (PC 2 asks every 20 seconds). Both together also work: every block is used once.",
+  "On PC 1, Send tab: click **Find SeismoVerse PCs**. The list shows every SeismoVerse PC on the network with its **address**, **computer name**, Send / Receive and stations. Select PC 2 and click **Send to this PC**.",
+  "If PC 2's Receive is off, **PC 2 asks its user** \"... wants to send all its data to this PC. Receive it?\" - click **Yes** on PC 2 (or tick Data server > Receive > **Receive data from other computers** there).",
   "Within seconds PC 2 lists PC 1 under **Computers** with the state **receiving**, its stations and channels. The Sources panel shows a row **Receive :1567** and the status bar **Receive :1567 - 1 computer**.",
 ]);
+P("The other way round: on PC 2, Receive tab > **Find SeismoVerse PCs**, select PC 1, **Ask this PC for its data** (PC 1's user is asked to switch Send on if it is off). Typing an address by hand still works. Addresses that cannot be the other PC - this PC, its **router** such as 192.168.1.1, a network address - are refused with the reason, and PC 1's Clients list says for each computer what answers there: **receives**, **its Receive is OFF**, **no SeismoVerse answers here** or **this is the ROUTER**.");
 IMG("08_data_server_receive.png", "Data server, Receive tab: one computer asked by this PC and one that sends without asking.", 470);
 BULLETS([
   "The channels keep their own names: KA.KAND.0J.HNZ on PC 1 is KA.KAND.0J.HNZ on PC 2. Open them in a viewer, record them; PC 2's own servers send them on.",
@@ -442,6 +444,7 @@ BULLETS([
 
 H1("14. Troubleshooting");
 TABLE(["Problem", "What to do"], [
+  ["The other SeismoVerse PC gets nothing (Block Tx counts blocks)", "On PC 1 look at Data server > Send > Clients, column **Last request**. \"this is the ROUTER\" or \"no SeismoVerse answers here\": the address is wrong (192.168.1.1 is usually the router) - remove it, click **Find SeismoVerse PCs** and **Send to this PC**. \"its Receive is OFF\": click **Yes** on PC 2's question, or tick Receive there. Find shows nothing: both PCs need 2.6.0 or newer on the same network (a guest Wi-Fi may keep PCs apart)."],
   ["An instrument shows no data (amber or red)", "Check that the VPN is connected (SeismoVerse reconnects by itself and fetches the missed data). Test the address with `ping 10.8.0.182` in a Command Prompt. Check the port (SeedLink 18000, GCF 1567). Click **Reconnect** and read the reason in the **Log**."],
   ["The Gecko does not connect", "SeismoVerse must be running (window or tray). The USR-W610 must be a **TCP Client** to this PC's current IP address, port **58772**. Check that the Windows firewall rule **SeismoVerse** is enabled, and allow SeismoVerse in other security software."],
   ["Gecko receiver says the port is used by the old Gecko SeedLink service", "Click **Free the port - stop the old Gecko SeedLink service** above the Sources list (or right-click the Gecko receiver row). Within a few seconds SeismoVerse opens the port and the Gecko connects (the W610 dials again within about a minute). The old service is only switched off, not removed."],

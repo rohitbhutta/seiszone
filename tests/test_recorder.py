@@ -474,3 +474,44 @@ def test_unwritten_records_at_close_are_reported_and_logged_as_gap(tmp_path):
     gap = recs[8].start - recs[4].start
     assert f"GAP {sid}: {gap:.3f} s" in rec_log(str(folder))
     mgr2.close()
+
+
+def test_sample_rates_of_a_recording(tmp_path):
+    """2.6.0, like the earlier viewer's "Auto Record - High / Low Sample Rates" and "Sample Rates
+    >=": a recording of all channels takes only the rates chosen (also channels that appear
+    later), keeps the choice across a restart, and resamples nothing."""
+    hub, state, mgr = make(tmp_path)
+    hi, lo, only, every = (str(tmp_path / x) for x in ("hi", "lo", "only", "all"))
+    mgr.start("high", hi, rates={"mode": "high", "limit": 20})
+    mgr.start("low", lo, rates={"mode": "low", "limit": 20})
+    mgr.start("only", only, rates={"mode": "only", "rates": [5, 200]})
+    mgr.start("all", every)
+    recs = {}
+    for sid, rate in (("WB.KUM.0J.HNZ", 100.0), ("WB.KUM.0J.BHZ", 20.0), ("WB.KUM.9J.MNZ", 5.0)):
+        recs[sid] = records(sid, HOUR, 120, rate=rate)[0]
+        feed(hub, recs[sid])
+    mgr.close()
+
+    def codes(folder):
+        return {os.path.basename(p).split("_")[0] for p in all_files(folder)}
+    assert codes(hi) == {"WB.KUM.0J.HNZ", "WB.KUM.0J.BHZ"}          # 20 sps and more
+    assert codes(lo) == {"WB.KUM.9J.MNZ"}                            # below 20 sps
+    assert codes(only) == {"WB.KUM.9J.MNZ"}                          # only 5 (and 200) sps
+    assert len(codes(every)) == 3
+    for path in all_files(hi):                                       # byte for byte, nothing resampled
+        sid = os.path.basename(path).split("_")[0]
+        with open(os.path.join(hi, path), "rb") as fh:
+            assert fh.read() == b"".join(r.raw for r in recs[sid])
+    assert "of 20 sps and more" in rec_log(hi) and "of only 200, 5 sps" in rec_log(only)
+    mgr2 = RecordingManager(DataHub(), State(state.path), str(tmp_path / "default"), background=False)
+    got = {s["name"]: s["rates"] for s in mgr2.sessions()}
+    assert got == {"high": {"mode": "high", "limit": 20.0}, "low": {"mode": "low", "limit": 20.0},
+                   "only": {"mode": "only", "rates": [200.0, 5.0]}, "all": None}
+    for bad in ({"mode": "only", "rates": []}, {"mode": "fast"}, {"mode": "high", "limit": 0}):
+        with pytest.raises(ValueError):
+            mgr2.start("bad", every, rates=bad)
+    rid = mgr2.start("chosen", every, sids=["WB.KUM.0J.HNZ"], rates={"mode": "low", "limit": 20})
+    assert next(s for s in mgr2.sessions() if s["id"] == rid)["rates"] is None   # the channels decide
+    assert recorder.rates_text(None) == "all sample rates"
+    assert recorder.rates_text({"mode": "low", "limit": 20.0}) == "below 20 sps"
+    mgr2.close()

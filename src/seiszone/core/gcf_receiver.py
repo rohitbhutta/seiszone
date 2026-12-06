@@ -43,7 +43,7 @@ import logging
 import re
 import time
 
-from . import gcf, mseed
+from . import gcf, mseed, netinfo, peer_find
 from .gcf_server import HOST_NAME
 from .probe import seiszone_status
 
@@ -61,8 +61,10 @@ HOSTS = {HOST_NAME, "SeisZone"}
 SID_RE = re.compile(r"^[^./\s]{0,2}\.[^./\s]{1,5}\.[^./\s]{0,2}\.[^./\s]{1,3}$")
 
 # states of a computer this PC asks for data (shown in the Receive tab)
-ASKING, ANSWERED, RECEIVING, REFUSED, NO_ANSWER, NO_DATA = (
-    "asking", "answered - waiting for data", "receiving", "refused", "no answer", "answered, but sends no data")
+ASKING, ANSWERED, RECEIVING, REFUSED, NO_ANSWER, NO_DATA, SEND_OFF = (
+    "asking", "answered - waiting for data", "receiving", "refused", "no answer", "answered, but sends no data",
+    "SeismoVerse there, but its Send is OFF")
+CHECK_EVERY = 15.0      # s between the "who is there?" questions to a computer that does not send
 
 
 def seed_name(name):
@@ -98,12 +100,15 @@ class GcfReceiver(asyncio.DatagramProtocol):
         self._fed = {}               # SEED name -> wall time this receiver last gave the hub a record
         self._noted = set()
         self._task = None
+        self.about = None            # fn() -> dict: what this PC answers to "SVFIND" (engine)
+        self.find_port = peer_find.FIND_PORT
 
     # ------------------------------------------------------------------ life cycle
     async def open(self, bind, port):
         """Listen on a port of its own. Returns the port."""
         loop = asyncio.get_running_loop()
-        self.transport, _p = await loop.create_datagram_endpoint(lambda: self, local_addr=(bind, port))
+        sock = netinfo.udp_socket(bind, port)      # never deaf after asking a computer whose port is closed
+        self.transport, _p = await loop.create_datagram_endpoint(lambda: self, sock=sock)
         self.port = self.transport.get_extra_info("sockname")[1]
         self._start()
         return self.port
@@ -197,6 +202,19 @@ class GcfReceiver(asyncio.DatagramProtocol):
     def datagram_received(self, data, addr):
         data = bytes(data)
         now = time.time()
+        if peer_find.is_find(data):          # who is here? (only reaches it when it has the port alone)
+            try:
+                info = dict(self.about() if self.about else {})
+            except Exception:  # noqa: BLE001
+                info = {}
+            info.setdefault("send", False)
+            info.setdefault("receive", True)
+            self._send(peer_find.here_packet(info), addr)
+            return
+        info = peer_find.parse_here(data)
+        if info is not None:
+            self.here(addr, info, now)
+            return
         if len(data) <= 64 and data[:3].upper() == b"GCF":
             self._text(data[:64].strip(b" \t\r\n\0").upper(), addr, now)
             return
@@ -245,6 +263,32 @@ class GcfReceiver(asyncio.DatagramProtocol):
         s["channels"].add(sid)
         s["stations"].setdefault(".".join(sid.split(".")[:2]), "")
         self.blocks += 1
+
+    def here(self, addr, info, now=None):
+        """The answer to "who is there?" from a computer this PC asks for data: its name, and
+        whether its Send is on (if not, it is asked to switch it on; its user answers there)."""
+        now = time.time() if now is None else now
+        for key, a in self.asked.items():
+            if key[0] != addr[0]:
+                continue
+            first = a.get("peer") is None
+            a["peer"] = (now, info)
+            if first:
+                self._note(f"{key[0]} is SeismoVerse on {info.get('name') or 'another PC'}"
+                           + ("" if info.get("send") else ": its Send is off"))
+            if not info.get("send") and now - a.get("invited", 0.0) >= peer_find.INVITE_EVERY:
+                a["invited"] = now
+                self._send(peer_find.invite_packet("send", self._about(), key[1]), (key[0], self.find_port))
+                self._note(f"Asked SeismoVerse on {info.get('name') or key[0]} to switch its Send on: its user "
+                           "answers there")
+
+    def _about(self):
+        try:
+            info = dict(self.about() if self.about else {})
+        except Exception:  # noqa: BLE001
+            info = {}
+        info.setdefault("receive", True)
+        return info
 
     def _text(self, cmd, addr, now):
         """A text datagram: an answer of a computer asked for data, or a request to this PC."""
@@ -322,6 +366,9 @@ class GcfReceiver(asyncio.DatagramProtocol):
             if now - a["asked"] >= REFRESH:
                 self._ask(addr, now)
             state = self.asked_state(a, now)
+            if (state != RECEIVING or a.get("peer") is None) and now - a.get("checked", 0.0) >= CHECK_EVERY:
+                a["checked"] = now                 # who is there? (answered also with Send off)
+                self._send(peer_find.FIND, (addr[0], self.find_port))
             if state != a.get("state"):
                 if state == NO_ANSWER:
                     self._note(f"{addr[0]}:{addr[1]} does not answer: is SeismoVerse running there with Send "
@@ -335,6 +382,9 @@ class GcfReceiver(asyncio.DatagramProtocol):
     def asked_state(a, now):
         if a["last"] and now - a["last"] < SILENT:
             return RECEIVING
+        peer = a.get("peer")
+        if peer and now - peer[0] < 2 * SILENT and not peer[1].get("send"):
+            return SEND_OFF
         if a["refused"]:
             return REFUSED
         if a["answer"]:
@@ -348,7 +398,8 @@ class GcfReceiver(asyncio.DatagramProtocol):
             "port": self.port, "shared": self.server is not None, "blocks": self.blocks,
             "duplicates": self.duplicates, "control": list(self.control),
             "asked": [{"address": f"{ip}:{port}", "state": self.asked_state(a, now), "blocks": a["blocks"],
-                       "last": a["last"], "answer": a["answer"], "since": a["since"]}
+                       "last": a["last"], "answer": a["answer"], "since": a["since"],
+                       "name": str((a.get("peer") or (0, {}))[1].get("name") or "")}
                       for (ip, port), a in list(self.asked.items())],
             "senders": [{"address": f"{ip}:{s['port']}", "ip": ip, "asked": ip in asked_ips,
                          "first": s["first"], "last": s["last"], "sending": now - s["last"] < SILENT,

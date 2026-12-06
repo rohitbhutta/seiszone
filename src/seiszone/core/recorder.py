@@ -21,6 +21,13 @@ cannot be written (disk full, drive gone) wait in memory up to PENDING_MAX_BYTES
 retried; any still unwritten when SeisZone closes are reported in the log with their time span,
 and the channel's end is set back so the next start logs the hole as a GAP.
 
+Sample rates (2.6.0, like the earlier viewer's Recording options "Auto Record - High / Low Sample
+Rates" with its "Sample Rates >=" limit; written from its user guide, nothing of it copied): a
+recording of "all channels" can take only some sample rates, also for channels that appear
+later - rates={"mode": "high", "limit": 20} (20 sps and more), {"mode": "low", "limit": 20}
+(below 20 sps) or {"mode": "only", "rates": [200.0, 5.0]}. Nothing is resampled: each channel is
+recorded at the rate the instrument sends (the rates themselves are set in the instrument).
+
 Each recording folder has recording_log.txt (UTF-8, local time and UTC): start, every new file,
 gaps per channel, streams going silent and coming back, write errors, stop.
 
@@ -45,6 +52,8 @@ log = logging.getLogger("seiszone")
 
 FILE_MINUTES = (15, 30, 60)
 LAYOUTS = ("channel", "station")
+RATE_MODES = ("high", "low", "only")
+RATE_LIMIT = 20.0                  # sps: the usual limit between high and low sample rates
 LOG_NAME = "recording_log.txt"
 FILE_RE = re.compile(r"^(?P<code>.+?)(?:_(?P<day>\d{8})_(?P<hm>\d{4})_\d{4}|__(?P<stamp>\d{8}T\d{6})Z)\.mseed$")
 GAP_SAMPLES = 1.5                  # a jump of more than this many samples is logged as a gap
@@ -66,6 +75,52 @@ def period_start(t, minutes):
     """Start (epoch s) of the clock-aligned file period containing t."""
     step = minutes * 60
     return int(t // step) * step
+
+
+def normal_rates(rates):
+    """The sample-rate choice of a recording, checked: None (every rate) or {"mode": "high" | "low",
+    "limit": sps} or {"mode": "only", "rates": [sps, ...]}. ValueError for the user otherwise."""
+    if not rates:
+        return None
+    if not isinstance(rates, dict) or rates.get("mode") not in RATE_MODES:
+        raise ValueError(f"unknown sample-rate choice {rates!r}")
+    if rates["mode"] == "only":
+        try:
+            got = sorted({round(float(r), 6) for r in rates.get("rates") or []}, reverse=True)
+        except (TypeError, ValueError):
+            raise ValueError("the sample rates must be numbers") from None
+        if not got or any(r <= 0 for r in got):
+            raise ValueError("choose at least one sample rate")
+        return {"mode": "only", "rates": got}
+    try:
+        limit = float(rates.get("limit", RATE_LIMIT))
+    except (TypeError, ValueError):
+        raise ValueError("the sample-rate limit must be a number") from None
+    if limit <= 0:
+        raise ValueError("the sample-rate limit must be above 0")
+    return {"mode": rates["mode"], "limit": limit}
+
+
+def rate_wanted(rates, rate):
+    """True when a channel of this sample rate is recorded under the choice `rates`."""
+    if not rates:
+        return True
+    if rates["mode"] == "high":
+        return rate >= rates["limit"] - 1e-9
+    if rates["mode"] == "low":
+        return rate < rates["limit"] - 1e-9
+    return any(abs(rate - r) < 1e-6 * max(1.0, r) for r in rates["rates"])
+
+
+def rates_text(rates):
+    """The sample-rate choice in words: "all sample rates", "20 sps and more", ..."""
+    if not rates:
+        return "all sample rates"
+    if rates["mode"] == "high":
+        return f"{rates['limit']:g} sps and more"
+    if rates["mode"] == "low":
+        return f"below {rates['limit']:g} sps"
+    return "only " + ", ".join(f"{r:g}" for r in rates["rates"]) + " sps"
 
 
 def file_name(code, p0, minutes):
@@ -118,7 +173,7 @@ def _size(n):
 class _Session:
     """One recording. Persistent fields are saved in State["recordings"]; the rest is runtime."""
 
-    SAVED = ("id", "name", "folder", "sids", "file_minutes", "layout", "started", "stopped", "state",
+    SAVED = ("id", "name", "folder", "sids", "rates", "file_minutes", "layout", "started", "stopped", "state",
              "files", "bytes", "last_write", "last_file", "last_end")
 
     def __init__(self, **kw):
@@ -126,6 +181,10 @@ class _Session:
         self.name = kw.get("name") or kw["id"]
         self.folder = kw["folder"]
         self.sids = list(kw["sids"]) if kw.get("sids") is not None else None
+        try:
+            self.rates = normal_rates(kw.get("rates"))
+        except ValueError:
+            self.rates = None                             # an unreadable saved choice: every rate
         self.file_minutes = int(kw.get("file_minutes", 60))
         self.layout = kw.get("layout", "channel")
         self.started = float(kw.get("started") or time.time())
@@ -150,8 +209,10 @@ class _Session:
     def active(self):
         return self.state == "recording"
 
-    def wants(self, sid):
-        return self.sid_set is None or sid in self.sid_set
+    def wants(self, sid, rate=None):
+        if self.sid_set is not None:
+            return sid in self.sid_set
+        return rate is None or rate_wanted(self.rates, rate)
 
     def path_for(self, rec):
         key = (rec.sid, period_start(rec.start, self.file_minutes))
@@ -217,9 +278,11 @@ class RecordingManager:
             self._thread.start()
 
     # ------------------------------------------------------------------ user interface side
-    def start(self, name, folder=None, sids=None, file_minutes=60, layout="channel"):
+    def start(self, name, folder=None, sids=None, file_minutes=60, layout="channel", rates=None):
         """Start a recording; returns its id. sids=None records every channel, including channels
-        that appear later. ValueError for bad arguments or a folder that cannot be created."""
+        that appear later - only those of the sample rates chosen by `rates` (see normal_rates),
+        when given. ValueError for bad arguments or a folder that cannot be created."""
+        rates = normal_rates(rates) if sids is None else None
         file_minutes = int(file_minutes)
         if file_minutes not in FILE_MINUTES:
             raise ValueError("the file length must be 15, 30 or 60 minutes")
@@ -239,13 +302,14 @@ class RecordingManager:
             raise ValueError(f"the recording folder cannot be created: {folder} ({e})") from None
         now = time.time()
         rid = dt.datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:4]
-        s = _Session(id=rid, name=(name or "").strip() or rid, folder=folder, sids=sids,
+        s = _Session(id=rid, name=(name or "").strip() or rid, folder=folder, sids=sids, rates=rates,
                      file_minutes=file_minutes, layout=layout, started=now)
         with self.lock:
             for station in self._stations_of(s):
                 s.arrival[station] = now
             self._sessions.append(s)
-            chans = "all channels (also channels that appear later)" if sids is None else ", ".join(sids)
+            chans = ("all channels (also channels that appear later)" + ("" if rates is None else
+                     f" of {rates_text(rates)}") if sids is None else ", ".join(sids))
             self._rec_log(s, f"RECORDING STARTED  id={rid}")
             self._rec_log(s, f"  channels   : {chans}")
             self._rec_log(s, f"  file length: {file_minutes} min (aligned to the clock, UTC)")
@@ -334,7 +398,7 @@ class RecordingManager:
         with self.lock:
             written = set()  # two recordings into the same folder never append a record twice
             for s in self._sessions:
-                if s.active and s.wants(rec.sid):
+                if s.active and s.wants(rec.sid, rec.rate):
                     self._take(s, rec, now, written)
             if self._dirty and now - self._persisted >= PERSIST_EVERY:
                 self._persist()

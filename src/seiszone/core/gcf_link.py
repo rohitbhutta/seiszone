@@ -24,7 +24,7 @@ import logging
 import socket
 import time
 
-from . import gcf, mseed
+from . import gcf, mseed, netinfo
 from .links import CONNECTED, CONNECTING, ERROR, STOPPED, WAITING, Link
 
 log = logging.getLogger("seiszone")
@@ -201,8 +201,9 @@ class GcfLink(Link):
             return
         addr = infos[0][4]
         queue = asyncio.Queue(maxsize=5000)
+        # an instrument briefly unreachable must not leave the socket deaf until the next restart
         transport, _p = await loop.create_datagram_endpoint(lambda: _UdpProtocol(self, queue),
-                                                            local_addr=("0.0.0.0", 0))
+                                                            sock=netinfo.udp_socket("0.0.0.0", 0))
         try:
             self.since = time.time()
             self.kick.clear()

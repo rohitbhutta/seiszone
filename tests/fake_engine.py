@@ -15,9 +15,9 @@ class FakeRecorder:
     def __init__(self):
         self._sessions = []
 
-    def start(self, name, folder, sids=None, file_minutes=60, layout="channel"):
+    def start(self, name, folder, sids=None, file_minutes=60, layout="channel", rates=None):
         sid = f"rec{len(self._sessions) + 1}"
-        self._sessions.append({"id": sid, "name": name, "folder": folder, "sids": sids,
+        self._sessions.append({"id": sid, "name": name, "folder": folder, "sids": sids, "rates": rates,
                                "file_minutes": file_minutes, "layout": layout, "started": time.time(),
                                "stopped": None, "state": "recording", "files": 0, "bytes": 0,
                                "last_write": 0.0, "last_error": ""})
@@ -114,7 +114,16 @@ class FakeEngine:
                 "server": self.seedlink_server_status(now),
                 "gcf_server": self.gcf_server_status(now),
                 "gcf_client": self.gcf_client_status(now),
+                "find": {"enabled": True, "port": 15670, "listening": True, "error": ""},
+                "invites": [dict(x) for x in getattr(self, "invites", [])],
                 "started": self.started}
+
+    def answer_invite(self, invite_id, yes):
+        self.calls.append(("answer_invite", invite_id, yes))
+        self.invites = [x for x in getattr(self, "invites", []) if x["id"] != invite_id]
+        if yes:
+            self.config.update_section("gcf_client", {"enabled": True})
+        return yes
 
     def seedlink_server_status(self, now):
         s = self.config.get("seedlink_server") or {}

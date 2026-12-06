@@ -5,6 +5,9 @@
   * the Gecko listeners (Kelunji Gecko recorders connect IN, config["gecko"]["ports"]),
   * SeisZone's own SeedLink server (config["seedlink_server"]),
   * SeisZone's own GCF server over UDP (config["gcf_server"], off by default, port 1567),
+  * the find port (config["find"], UDP 15670, on): answers "who is here?" of other SeismoVerse PCs
+    and takes their requests to switch Receive / Send on, which wait in `invites` for the user's
+    answer (answer_invite) - nothing is switched on without it (core/peer_find.py),
   * the GCF receiver (config["gcf_client"], off by default): data other computers - another
     SeismoVerse's GCF server - send to this PC, or that this PC asks them for; on the GCF
     server's socket when both use the same port (core/gcf_receiver.py),
@@ -31,9 +34,11 @@ import asyncio
 import errno
 import logging
 import os
+import socket
 import threading
 import time
 
+from .. import VERSION
 from .. import config as cfg_mod
 from .. import paths
 from . import ports, utc_clock
@@ -46,6 +51,7 @@ from .packet_store import PacketStore
 from .recorder import RecordingManager
 from .seedlink_client import SeedLinkClient
 from .gcf import SCREAM_VERSIONS
+from . import peer_find
 from .gcf_receiver import GcfReceiver
 from .gcf_server import DEFAULT_PROTOCOL, GcfServer, client_list
 from .seedlink_server import SeedLinkServer
@@ -167,6 +173,13 @@ class Engine:
         self._rx_port = None
         self._rx_error = ""
         self._rx_cfg = None           # (enabled, bind, port, servers) it was opened with
+        self.finder = None            # PeerListener on the find port
+        self._find_port = None
+        self._find_error = ""
+        self._find_cfg = None         # (enabled, bind, port) it was opened with
+        self.invites = []             # requests of other PCs to switch Receive / Send on, waiting for the user
+        self._declined = {}           # (ip, want) -> time the user said No
+        self._invite_seq = 0
         self._last_status_log = 0.0
         self._last_retry = 0.0
         self._last_flush = 0.0
@@ -373,6 +386,7 @@ class Engine:
                 await self._open_server()
                 await self._open_gcf_server()
                 await self._open_receiver()
+                await self._open_finder()
                 for src in self.config.sources():
                     self.hub.descriptions.update(station_descriptions(src))
                     if src.get("enabled", True):
@@ -399,6 +413,7 @@ class Engine:
         await self._wait_links(running)
         await self._close_gecko(list(self._gecko_servers))
         await self._close_server()
+        self._close_finder()
         await self._close_receiver()
         self._close_gcf_server()
         self._save_seq()
@@ -525,6 +540,9 @@ class Engine:
                        "buffer": self._store_status()},
             "gcf_server": self._gcf_server_status(),
             "gcf_client": self._receiver_status(),
+            "find": {"enabled": (self._find_cfg or self._find_settings())[0], "port": self._find_port,
+                     "listening": self.finder is not None, "error": self._find_error},
+            "invites": [dict(x) for x in list(self.invites)],
             "started": self.started if self.running else None,
             "clock": utc_clock.clock.status(),
         }
@@ -638,6 +656,8 @@ class Engine:
         server = GcfServer(self.hub, self.state, max_rate=max_rate,
                            seedlink_port=self._sl_port if self._sl_server is not None else None,
                            gcf_names=self._gcf_names(), protocol=protocol)
+        server.about = self._about
+        self._set_find_port(server)
         try:
             self._gs_port = await server.open(bind, port)
         except OSError as e:
@@ -692,6 +712,87 @@ class Engine:
             return "off"
         return self._gs_error or f"on UDP {self._gs_port}"
 
+    # ------------------------------------------------------------------ find port and requests
+    def _find_settings(self):
+        f = self.config.get("find") or {}
+        try:
+            port = int(f.get("port", peer_find.FIND_PORT))
+        except (TypeError, ValueError):
+            port = peer_find.FIND_PORT
+        enabled = bool(f.get("enabled", True)) and os.environ.get("SEISZONE_FIND", "").lower() != "off"
+        return enabled, f.get("bind") or "0.0.0.0", port
+
+    def _set_find_port(self, obj):
+        if obj is not None:
+            obj.find_port = (self._find_cfg or self._find_settings())[2] or peer_find.FIND_PORT
+
+    async def _open_finder(self, cfg=None):
+        if cfg is None:
+            cfg = self._find_cfg = self._find_settings()
+        enabled, bind, port = cfg
+        if not enabled or self.finder is not None:
+            if not enabled:
+                self._find_error = ""
+            return
+        finder = peer_find.PeerListener(self._about, self._invited)
+        try:
+            self._find_port = await finder.open(bind, port)
+        except OSError as e:
+            finder.close()
+            text = listen_error(port, e)
+            if self._find_error != text:
+                log.warning("find port: %s (%s) - other SeismoVerse PCs cannot find this one", text, e)
+            self._find_error = text
+            return
+        self.finder = finder
+        self._find_error = ""
+        log.info("find port: other SeismoVerse PCs find this one on UDP %d", self._find_port)
+
+    def _close_finder(self):
+        finder, self.finder = self.finder, None
+        self._find_port = None
+        if finder is not None:
+            finder.close()
+
+    def _invited(self, addr, info):
+        """Another SeismoVerse asks this PC to switch Receive (it sends here) or Send (it asks for
+        this PC's data) on. Kept for the user's answer (answer_invite); a request already on, a
+        repeat, or one the user declined lately is not shown again."""
+        want, ip, now = info["want"], addr[0], time.time()
+        on = self.receiver is not None if want == "receive" else self.gcf_server is not None
+        if on or now - self._declined.get((ip, want), 0.0) < peer_find.DECLINE_KEEP:
+            return
+        if any(x["ip"] == ip and x["want"] == want for x in self.invites):
+            return
+        self._invite_seq += 1
+        self.invites.append({"id": self._invite_seq, "ip": ip, "want": want, "name": str(info.get("name") or ""),
+                             "version": str(info.get("version") or ""), "port": int(info["port"]), "time": now})
+        del self.invites[:-5]
+        log.info("SeismoVerse on %s (%s) asks this PC to switch its %s on", info.get("name") or ip, ip,
+                 "Receive" if want == "receive" else "Send")
+
+    def answer_invite(self, invite_id, yes):
+        """The user's answer to a request of another PC. Yes: Receive (or Send) is switched on and
+        saved (on the requested port when it was off), like ticking it in the Data server window."""
+        inv = next((x for x in list(self.invites) if x["id"] == invite_id), None)
+        if inv is None:
+            return False
+        self.invites = [x for x in self.invites if x["id"] != invite_id]
+        if not yes:
+            self._declined[(inv["ip"], inv["want"])] = time.time()
+            log.info("the request of %s to switch %s on was declined", inv["ip"], inv["want"])
+            return False
+        section = "gcf_client" if inv["want"] == "receive" else "gcf_server"
+        cur = self.config.get(section) or {}
+        values = {"enabled": True}
+        if not cur.get("enabled"):
+            values["port"] = inv["port"]
+        self.config.update_section(section, values)
+        log.info("%s switched on at the request of %s (%s), port %s", "Receive" if section == "gcf_client" else "Send",
+                 inv["name"] or inv["ip"], inv["ip"], values.get("port", cur.get("port")))
+        self.apply_settings()
+        return True
+
     # ------------------------------------------------------------------ GCF receiver
     def _receiver_settings(self):
         r = self.config.get("gcf_client") or {}
@@ -717,6 +818,8 @@ class Engine:
         if self.receiver is not None:
             return
         rx = GcfReceiver(self.hub)
+        rx.about = self._about
+        self._set_find_port(rx)
         if self._shares_server(bind, port):
             rx.attach(self.gcf_server, self._gs_port)      # one port for Send and Receive
             self._rx_port = self._gs_port
@@ -741,6 +844,16 @@ class Engine:
         self._rx_port, self._rx_error = None, ""
         if rx is not None:
             await rx.close(farewell=farewell)
+
+    def _about(self):
+        """What this PC answers to "SVFIND" (core/peer_find.py): its name, whether it sends and
+        receives, its stations."""
+        stations = sorted({".".join(sid.split(".")[:2]) for sid in self.hub.stream_ids()})
+        return {"version": VERSION, "name": socket.gethostname(), "send": self.gcf_server is not None,
+                "receive": self.receiver is not None,
+                "send_port": self._gs_port or (self._gs_cfg or self._gcf_server_settings())[2],
+                "receive_port": self._rx_port or (self._rx_cfg or self._receiver_settings())[2],
+                "stations": stations, "channels": len(self.hub.stream_ids())}
 
     def _receiver_status(self):
         enabled, bind, port, servers = self._rx_cfg or self._receiver_settings()
@@ -889,6 +1002,14 @@ class Engine:
                 self.receiver.set_servers(rx_new[3])
             else:
                 self._rx_cfg = rx_new
+            if self._find_settings() != self._find_cfg or (self._find_cfg[0] and self.finder is None):
+                self._close_finder()
+                await asyncio.sleep(0)
+                await self._open_finder()
+            # a request that is no longer needed (switched on meanwhile) goes away
+            self.invites = [x for x in self.invites
+                            if not (x["want"] == "receive" and self.receiver is not None
+                                    or x["want"] == "send" and self.gcf_server is not None)]
             self._open_store()
 
     # ================================================================== housekeeping
@@ -919,9 +1040,11 @@ class Engine:
 
     async def _retry_listeners(self):
         """Ports that were busy may be free now (e.g. another program has ended)."""
-        if not (self._gecko_errors or self._sl_error or self._gs_error or self._rx_error):
+        if not (self._gecko_errors or self._sl_error or self._gs_error or self._rx_error or self._find_error):
             return
         async with self._changes:
+            if self._find_error and self._find_cfg is not None:
+                await self._open_finder(cfg=self._find_cfg)
             if self._gs_error and self._gs_cfg is not None:
                 await self._open_gcf_server(cfg=self._gs_cfg)
             if self._rx_error and self._rx_cfg is not None:

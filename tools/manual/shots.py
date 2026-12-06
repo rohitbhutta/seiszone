@@ -112,6 +112,9 @@ shot(srv, "07_data_server_seedlink.png")
 srv.tabs.setCurrentIndex(server_window.TAB_GCF)
 pump(0.4)
 shot(srv, "08_data_server_gcf.png")
+srv.rx_find.find(results=[{"ip": "192.168.1.103", "port": 15670, "name": "LAB-PC", "version": "2.6.0",
+                            "send": True, "receive": False, "send_port": 1567, "receive_port": 1567,
+                            "stations": ["KA.KAND", "WB.KUM"], "channels": 12}])
 srv.tabs.setCurrentIndex(server_window.TAB_RECEIVE)
 pump(0.4)
 shot(srv, "08_data_server_receive.png")

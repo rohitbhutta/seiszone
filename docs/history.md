@@ -4,6 +4,43 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-06 evening - 2.6.0: two-PC link fixed + recording sample rates (NOT pushed)
+
+* The user tried 2.5.0 on two PCs: blocks sent, nothing received on the second PC, "not showing
+  the IP addresses" (screenshot of PC 2). Also asked: sample-rate selection when recording, as the
+  earlier viewer has it ("check with REA") - declined to decompile (rule, licence); its installed
+  user guide was read instead (scratchpad scream_doc/manual.txt, chapter 11).
+* Found (read-only: this PC's log, config, ipconfig): this PC is now 192.168.1.102 (Wi-Fi) + VPN
+  10.8.0.137; its only Send entry was 192.168.1.1:1567 = its router (default gateway). PC 2's log:
+  GCF server off, GCF receiver off (port closed). This PC's log: "GCF server housekeeping failed"
+  every second since the morning (struct.error in gcf.encode_block - a channel beyond 32 bits;
+  the piece was never dropped, no status blocks, 5 MB logs every ~2 h). And, while testing: on
+  Windows a datagram to a closed port makes the proactor loop stop reading that UDP socket for
+  good (WSAECONNRESET; reproduced 0 of 3 received) - server / receiver / GCF link went deaf.
+* 2.6.0: core/netinfo.py (adapters + masks + routers via iphlpapi, LAN address first,
+  address_problem, udp_socket with SIO_UDP_CONNRESET/NETRESET off - used by the GCF server,
+  receiver, find port and GcfLink); core/peer_find.py (UDP 15670 always on, config "find":
+  SVFIND -> SVHERE {name, version, send, receive, ports, stations}; SVINVITE -> engine.invites ->
+  main window question "... wants to send all its data to this PC. Receive it?", Yes switches it
+  on, No kept 30 min); GcfServer checks each hand-added computer every 15 s on its find port
+  (Clients: receives / its Receive is OFF / no SeismoVerse answers / this is the ROUTER) and asks
+  it to switch Receive on; GcfReceiver says "its Send is OFF" and asks it on; blocks that do not
+  fit GCF skipped (noted once), tick per channel, exceptions logged once a minute; Data server
+  window: Find SeismoVerse PCs + Send to this PC / Ask this PC (both tabs), router / own /
+  network addresses refused. Tests: SEISZONE_FIND=off in conftest.
+* Recording sample rates (recorder.normal_rates / rate_wanted / rates_text, session "rates"):
+  All / High from N sps (default 20) / Low below N / Only these rates; kept for all-channel
+  recordings (also new channels, across restarts); ticks the channels for chosen-channel
+  recordings; the channel list shows each rate; nothing resampled. Not done: per-group file
+  length (export and history assume <= 1 h files).
+* Docs: user guide (recording step 4, two PCs, troubleshooting), manual (31 pages), report
+  docs/reports/2026-12-06-two-pcs-fix-and-record-rates.md. Version 2.6.0.
+* Tests: tests/test_two_pcs.py (8), recorder + record dialog + Data server / question UI tests.
+  Full run: 420 passed, 1 skipped. Built 19:14: build/dist/SeismoVerseSetup.exe 69.0 MB, SHA-256
+  7b14afd3bddde3b79340bb94e57ef99e7f3dd049279341054e63c52cc19af88d; frozen exe checked headless
+  (Send + Receive shared + find port). Committed on release/data-server-2.4.0; not pushed.
+* Not tried between the two real PCs yet (the user installs 2.6.0 on both).
+
 ## 2026-12-01 late night - 2.5.0: two SeismoVerse PCs through the Data server (NOT pushed)
 
 * The user corrected the aim: not SeismoVerse <-> the earlier viewer, but **two SeismoVerse PCs**

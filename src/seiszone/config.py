@@ -73,6 +73,8 @@ DEFAULTS = {
     # data other computers send to this PC (another SeismoVerse's GCF server): pushed to it, or asked for
     "gcf_client": {"enabled": False, "bind": "0.0.0.0", "port": 1567,
                    "servers": []},      # ["ip:port"]: computers this PC asks for their data
+    # other SeismoVerse PCs find this one here and ask it to switch Receive / Send on (the user answers)
+    "find": {"enabled": True, "bind": "0.0.0.0", "port": 15670},
     "recording": {"folder": "", "file_minutes": 60, "layout": "channel"},
     "buffer_minutes": 60,
     "view": {"window_seconds": 300, "filter": "none", "units": "counts", "scale": "auto",

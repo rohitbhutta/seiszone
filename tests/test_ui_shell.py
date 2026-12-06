@@ -1072,6 +1072,71 @@ def test_data_server_receive_from_another_seismoverse(qapp, window):
         dlg.close()
 
 
+def test_data_server_finds_pcs_refuses_the_router_and_asks_the_user(qapp, window):
+    """2.6.0 (the user's case: all data went to 192.168.1.1, the Wi-Fi router, and the second PC's
+    Receive was off): the router is refused, a router already listed says so, Find lists the
+    SeismoVerse PCs and one click sends to / asks one; another PC's request becomes a question,
+    and Yes switches Receive on."""
+    from PySide6.QtWidgets import QMessageBox
+    from seiszone.ui.server_window import TAB_RECEIVE
+    dlg = window.open_data_server()
+    try:
+        dlg._nets, dlg._routers, dlg._ips = [("192.168.1.102", "255.255.255.0")], ["192.168.1.1"], ["192.168.1.102"]
+        dlg.ask_switch_on = lambda key: False
+        dlg.ask_receive_on = lambda key: False
+        dlg.add_ip.setText("192.168.1.1")
+        dlg.add_port.setText("")
+        assert not dlg.add_client() and "router" in dlg.error.text() and "Find SeismoVerse PCs" in dlg.error.text()
+        dlg.ask_ip.setText("192.168.1.1")
+        assert not dlg.add_server() and "router" in dlg.error.text() and dlg.tabs.currentIndex() == TAB_RECEIVE
+        dlg.ask_ip.setText("192.168.1.102")
+        assert not dlg.add_server() and "this PC" in dlg.error.text()
+        assert not window.config.get("gcf_server").get("clients") and not window.config.get("gcf_client").get("servers")
+        # a router already in the list (added with 2.5.0) says so in Clients
+        window.config.update_section("gcf_server", {"enabled": True, "clients": ["192.168.1.1:1567"]})
+        dlg.refresh()
+        rows = {dlg.clients.item(r, 0).text(): dlg.clients.item(r, 4).text() for r in range(dlg.clients.rowCount())}
+        assert "ROUTER" in rows["192.168.1.1:1567"]
+        window.config.update_section("gcf_server", {"clients": []})
+        # Find (Send tab): the PCs found; one click sends to the selected one, on its Receive port
+        pc2 = {"ip": "192.168.1.103", "port": 15670, "name": "PC-2", "version": "2.6.0", "send": False,
+               "receive": False, "send_port": 1567, "receive_port": 1569, "stations": [], "channels": 0}
+        dlg.send_find.find(results=[pc2])
+        assert dlg.send_find.table.rowCount() == 1 and dlg.send_find.table.item(0, 1).text() == "PC-2"
+        assert dlg.send_find.table.item(0, 3).text() == "off" and "1 SeismoVerse PC found" in dlg.send_find.state.text()
+        dlg.send_find.use()
+        assert window.config.get("gcf_server")["clients"] == ["192.168.1.103:1569"]
+        assert "is asked to switch it on" in dlg.add_note.text()
+        dlg.send_find.find(results=[])
+        assert "No SeismoVerse PC answered" in dlg.send_find.state.text() and dlg.send_find.table.isHidden()
+        # Find (Receive tab): ask the selected one for its data, on its Send port
+        pc3 = dict(pc2, ip="192.168.1.104", name="PC-3", send=True, send_port=1568, stations=["KA.KAND"])
+        dlg.rx_find.find(results=[pc3])
+        assert dlg.rx_find.table.item(0, 2).text() == "on (port 1568)" and dlg.rx_find.table.item(0, 4).text() == "KA.KAND"
+        dlg.rx_find.use()
+        assert window.config.get("gcf_client")["servers"] == ["192.168.1.104:1568"]
+    finally:
+        dlg.close()
+    # another PC asks this one to switch its Receive on: one question at a time, Yes switches it on
+    window.config.update_section("gcf_client", {"enabled": False})
+    window.engine.invites = [{"id": 7, "ip": "192.168.1.102", "want": "receive", "name": "PC-1",
+                              "version": "2.6.0", "port": 1567, "time": 0}]
+    window._update_status(window.engine.status(), [])
+    box = window.invite_box
+    assert box is not None and "PC-1 (192.168.1.102)" in box.text() and "Receive it?" in box.text()
+    window._update_status(window.engine.status(), [])
+    assert window.invite_box is box
+    box.button(QMessageBox.Yes).click()
+    assert ("answer_invite", 7, True) in window.engine.calls
+    assert window.config.get("gcf_client")["enabled"] is True and window.invite_box is None
+    window.engine.invites = [{"id": 8, "ip": "192.168.1.104", "want": "send", "name": "PC-3", "version": "2.6.0",
+                              "port": 1567, "time": 0}]
+    window._update_status(window.engine.status(), [])
+    assert "Send it?" in window.invite_box.text()
+    window.invite_box.button(QMessageBox.No).click()
+    assert ("answer_invite", 8, False) in window.engine.calls
+
+
 # --------------------------------------------------------------------------------------------
 # 2.0.0: the program is named SeismoVerse
 # --------------------------------------------------------------------------------------------

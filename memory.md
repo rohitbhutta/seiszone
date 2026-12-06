@@ -53,6 +53,18 @@ Tests must never contact these or listen on 58772, 18000 or 18010 (the real Geck
   installed and running on this PC since 14:41; its daily update check works. Next update: raise the version, build,
   `python installer/publish.py --notes-file notes.md` (dry run first).
 
+* **2026-12-06 - 2.6.0 = two-PC link fixed + recording sample rates, on local branch
+  release/data-server-2.4.0, NOT pushed; 420 passed, 1 skipped; setup SHA-256 7b14afd3...f88d:**
+  2.5.0 failed between the PCs because this PC sent to 192.168.1.1 (its Wi-Fi router) and PC 2's
+  Receive was off; also a GCF encoder error every second and Windows UDP sockets going deaf after
+  a closed port (netinfo.udp_socket fixes both kinds of socket). New: Find SeismoVerse PCs (UDP
+  15670 always on, core/peer_find.py), the other PC is asked "Receive it?" (Yes switches on),
+  router / own addresses refused, per-computer check in Clients. Recordings: Sample rates (all /
+  high from N / low below N / only these), like the earlier viewer's Auto Record by rate (from its
+  user guide). This PC is now 192.168.1.102 (Wi-Fi) + VPN 10.8.0.137. Report
+  docs/reports/2026-12-06-two-pcs-fix-and-record-rates.md. Next: the user installs 2.6.0 on both PCs,
+  removes 192.168.1.1 from Send, uses Find.
+
 * **2026-12-01 late night - 2.5.0 = two SeismoVerse PCs through the Data server, on local branch
   release/data-server-2.4.0, NOT pushed; 409 passed, 1 skipped (408 in the full run + the port test added after it):** the user's aim is SeismoVerse <-> SeismoVerse
   like the earlier viewer's My Server / My Client (NOT SeismoVerse <-> the earlier viewer). New

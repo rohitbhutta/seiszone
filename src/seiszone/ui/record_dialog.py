@@ -2,8 +2,15 @@
 
 Top: every recording with its state, channels, files, size, last write, folder and errors, with
 Stop and Open folder. Bottom: "New recording" - name, folder, channels (all channels, also ones
-that appear later, or a chosen list), file length and file layout, with the free disk space of
-the folder. Recordings run until the user stops them and SeisZone never deletes their files;
+that appear later, or a chosen list), sample rates, file length and file layout, with the free
+disk space of the folder.
+
+Sample rates (2.6.0, like the earlier viewer's "Auto Record - High / Low Sample Rates" with its
+"Sample Rates >=" limit): all, high (N sps and more), low (below N sps) or only the rates ticked
+(one box per rate of the channels SeismoVerse has). With "All channels" the choice is kept by
+the recording, also for channels that appear later; with "Only the channels ticked below" it
+ticks the channels of those rates. Every channel is recorded at the rate its instrument sends
+(nothing is resampled; the instrument sets its rates). The channel list shows each rate. Recordings run until the user stops them and SeisZone never deletes their files;
 low disk space only warns.
 
 The dialog is a window of its own (minimize and maximize buttons, its own taskbar button) that
@@ -18,12 +25,13 @@ import time
 
 from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDialog, QFileDialog, QFormLayout,
-                               QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
-                               QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog,
+                               QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QScrollArea,
+                               QSizePolicy, QSpinBox, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import paths
+from ..core.recorder import RATE_LIMIT, rate_wanted, rates_text
 from . import theme
 
 log = logging.getLogger("seiszone")
@@ -31,6 +39,8 @@ log = logging.getLogger("seiszone")
 FILE_MINUTES = [(15, "15 minutes"), (30, "30 minutes"), (60, "60 minutes")]
 LAYOUTS = [("channel", "One file per channel"), ("station", "One file per station (all its channels)")]
 COLUMNS = ["Name", "State", "Started (UTC)", "Channels", "Files", "Size", "Last write", "Folder", "Errors"]
+RATE_CHOICES = [("all", "All sample rates"), ("high", "High sample rates: from"), ("low", "Low sample rates: below"),
+                ("only", "Only these sample rates:")]
 ID_ROLE = Qt.UserRole + 1
 
 
@@ -48,9 +58,9 @@ def open_folder(folder):
     of(folder)
 
 
-def channels_text(sids):
+def channels_text(sids, rates=None):
     if sids is None:
-        return "all channels"
+        return "all channels" + (f", {rates_text(rates)}" if rates else "")
     if len(sids) <= 3:
         return ", ".join(sids)
     return f"{len(sids)} channels"
@@ -126,13 +136,17 @@ class RecordDialog(QDialog):
         self.channel_list.setAlternatingRowColors(True)
         self.channel_list.setUniformItemSizes(True)
         pre = set(sids or [])
+        try:
+            self._rates = {sid: float(st.get("rate") or 0) for sid, st in engine.hub.stats_snapshot().items()}
+        except Exception:  # noqa: BLE001 - only shown, never needed to record
+            self._rates = {}
         for sid in sorted(set(engine.hub.stream_ids()) | pre):
             item = QListWidgetItem(sid)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if sid in pre else Qt.Unchecked)
             desc = engine.hub.descriptions.get(".".join(sid.split(".")[:2]), "")
-            if desc:
-                item.setText(f"{sid}    {desc}")
+            rate = self._rates.get(sid)
+            item.setText("    ".join(x for x in (sid, f"{rate:g} sps" if rate else "", desc) if x))
             item.setData(ID_ROLE, sid)
             self.channel_list.addItem(item)
         self.channel_list.itemChanged.connect(lambda *_: self._update_count())
@@ -148,6 +162,35 @@ class RecordDialog(QDialog):
         crow.addWidget(self.count)
         crow.addWidget(self.tick_all)
         crow.addWidget(self.tick_none)
+
+        self.rate_mode = QComboBox()
+        for key, text in RATE_CHOICES:
+            self.rate_mode.addItem(text, key)
+        self.rate_mode.setToolTip("Which sample rates are recorded. Nothing is resampled: every channel is recorded "
+                                  "at the rate its instrument sends.")
+        self.rate_limit = QSpinBox()
+        self.rate_limit.setRange(1, 5000)
+        self.rate_limit.setSuffix(" sps")
+        self.rate_limit.setValue(int(RATE_LIMIT))
+        self.rate_limit.setToolTip("High: this rate and more. Low: below this rate.")
+        self.rate_boxes = {}
+        rates_now = sorted({r for r in self._rates.values() if r > 0}, reverse=True)
+        rrow = QHBoxLayout()
+        rrow.addWidget(self.rate_mode)
+        rrow.addWidget(self.rate_limit)
+        for r in rates_now:
+            n = sum(1 for x in self._rates.values() if abs(x - r) < 1e-9)
+            tick = QCheckBox(f"{r:g} sps ({n})")        # (not "box": that is the recordings list)
+            tick.setToolTip(f"{n} channel{'s' if n != 1 else ''} at {r:g} samples per second now")
+            tick.toggled.connect(lambda *_: self._rates_changed())
+            self.rate_boxes[r] = tick
+            rrow.addWidget(tick)
+        rrow.addStretch(1)
+        self.rate_note = QLabel()
+        self.rate_note.setWordWrap(True)
+        self.rate_note.setStyleSheet(f"color: {c['muted']};")
+        self.rate_mode.currentIndexChanged.connect(lambda *_: self._rates_changed())
+        self.rate_limit.valueChanged.connect(lambda *_: self._rates_changed())
 
         self.minutes = QComboBox()
         for m, text in FILE_MINUTES:
@@ -179,6 +222,8 @@ class RecordDialog(QDialog):
         form.addRow("Channels", self.all_radio)
         form.addRow("", crow)
         form.addRow("", self.channel_list)
+        form.addRow("Sample rates", rrow)
+        form.addRow("", self.rate_note)
         form.addRow("File length", self.minutes)
         form.addRow("Files", self.layout_box)
         self.hint = QLabel()
@@ -218,6 +263,7 @@ class RecordDialog(QDialog):
         lay.addLayout(bottom)
         self._restore_size()
 
+        self._show_rate_fields()
         self._update_channel_list()
         self._update_disk()
         self.refresh()
@@ -268,7 +314,8 @@ class RecordDialog(QDialog):
         for s in sorted(sessions, key=lambda s: (s.get("state") != "recording", -(s.get("started") or 0))):
             last = s.get("last_write") or 0
             item = QTreeWidgetItem(self.table, [
-                s.get("name", ""), s.get("state", ""), fmt_utc(s.get("started")), channels_text(s.get("sids")),
+                s.get("name", ""), s.get("state", ""), fmt_utc(s.get("started")),
+                channels_text(s.get("sids"), s.get("rates")),
                 str(s.get("files", 0)), human_bytes(s.get("bytes", 0)),
                 f"{now - last:.0f} s ago" if last else "nothing yet", s.get("folder", ""),
                 s.get("last_error") or ""])
@@ -277,6 +324,7 @@ class RecordDialog(QDialog):
             item.setForeground(8, danger)
             tip = [f"{s.get('name', '')} ({s['id']})", f"Folder: {s.get('folder', '')}",
                    "Channels: " + ("all (also new ones)" if s.get("sids") is None else ", ".join(s["sids"])),
+                   "Sample rates: " + rates_text(s.get("rates")),
                    f"File length: {s.get('file_minutes')} min, "
                    + ("one file per channel" if s.get("layout") == "channel" else "one file per station")]
             if s.get("stopped"):
@@ -366,6 +414,41 @@ class RecordDialog(QDialog):
                           "(UTC), a new file every file length, aligned to the clock. SeismoVerse never deletes "
                           "recordings.")
 
+    def rate_choice(self):
+        """The sample-rate choice of the form: None (all) or a dict for recorder.start(rates=...);
+        ValueError when "Only these" has no rate ticked."""
+        mode = self.rate_mode.currentData()
+        if mode == "all":
+            return None
+        if mode in ("high", "low"):
+            return {"mode": mode, "limit": float(self.rate_limit.value())}
+        rates = [r for r, box in self.rate_boxes.items() if box.isChecked()]
+        if not rates:
+            raise ValueError("Tick at least one sample rate, or choose \"All sample rates\".")
+        return {"mode": "only", "rates": rates}
+
+    def _show_rate_fields(self):
+        mode = self.rate_mode.currentData()
+        self.rate_limit.setVisible(mode in ("high", "low"))
+        for box in self.rate_boxes.values():
+            box.setVisible(mode == "only")
+
+    def _rates_changed(self):
+        """The rate choice changed: shown in the note; with "Only the channels ticked below" the
+        channels of those rates are ticked (and the others unticked)."""
+        self._show_rate_fields()
+        if self.chosen_radio.isChecked():
+            try:
+                rates = self.rate_choice()
+            except ValueError:
+                rates = {"mode": "only", "rates": []}
+            for i in range(self.channel_list.count()):
+                item = self.channel_list.item(i)
+                rate = self._rates.get(item.data(ID_ROLE))
+                on = rate is not None and rate_wanted(rates, rate)
+                item.setCheckState(Qt.Checked if on else Qt.Unchecked)
+        self._update_count()
+
     def _update_channel_list(self):
         chosen = self.chosen_radio.isChecked()
         for w in (self.channel_list, self.tick_all, self.tick_none):
@@ -375,6 +458,20 @@ class RecordDialog(QDialog):
     def _update_count(self):
         n, total = len(self.ticked()), self.channel_list.count()
         self.count.setText(f"{n} of {total} ticked")
+        note = ("Each channel is recorded at the rate its instrument sends (nothing is resampled; the rates are set "
+                "in the instrument).")
+        try:
+            rates = self.rate_choice()
+        except ValueError as e:
+            self.rate_note.setText(f"{e} {note}")
+            return
+        if self.all_radio.isChecked():
+            k = sum(1 for sid in (self.channel_list.item(i).data(ID_ROLE) for i in range(total))
+                    if self._rates.get(sid) is not None and rate_wanted(rates, self._rates[sid]))
+            what = "every channel" if rates is None else f"the channels of {rates_text(rates)}"
+            self.rate_note.setText(f"Records {what}: {k} now, and new ones as they appear. {note}")
+        else:
+            self.rate_note.setText("Choosing sample rates here ticks the channels of those rates in the list. " + note)
 
     def _update_disk(self):
         folder = self.folder.text().strip()
@@ -400,19 +497,26 @@ class RecordDialog(QDialog):
             self._say("Choose a folder for the recording.", error=True)
             return None
         sids = None
+        rates = None
         if self.chosen_radio.isChecked():
             sids = self.ticked()
             if not sids:
                 self._say("Tick at least one channel, or choose \"All channels\".", error=True)
                 return None
+        else:
+            try:
+                rates = self.rate_choice()
+            except ValueError as e:
+                self._say(str(e), error=True)
+                return None
         name = self.name.text().strip()
         try:
             rid = self.engine.recorder.start(name, folder, sids=sids, file_minutes=self.minutes.currentData(),
-                                             layout=self.layout_box.currentData())
+                                             layout=self.layout_box.currentData(), rates=rates)
         except (ValueError, OSError) as e:
             self._say(f"The recording could not start: {e}", error=True)
             return None
-        self._say(f"Recording '{name or rid}' started: {channels_text(sids)} -> {folder}")
+        self._say(f"Recording '{name or rid}' started: {channels_text(sids, rates)} -> {folder}")
         self.name.setText(time.strftime("Recording %Y-%m-%d %H:%M", time.gmtime()))
         self.refresh()
         self._select(rid)

@@ -677,6 +677,53 @@ def test_record_dialog_start_and_stop(make_engine, qapp, monkeypatch, tmp_path):
     dlg.reject()
 
 
+def test_record_dialog_sample_rates(make_engine, qapp, tmp_path):
+    """2.6.0: the channel list shows each rate; "Sample rates" (all / high from N / low below N /
+    only the rates ticked) is kept by a recording of all channels, and ticks the channels of those
+    rates for a recording of chosen channels."""
+    from seiszone.ui.record_dialog import RecordDialog
+    engine = make_engine()
+    stats = engine.hub.stats_snapshot()
+    rates = {sid: st["rate"] for sid, st in stats.items()}
+    dlg = RecordDialog(engine, engine.config)
+    dlg.folder.setText(str(tmp_path / "rec"))
+    assert dlg.rate_mode.currentData() == "all" and dlg.rate_limit.value() == 20
+    assert dlg.rate_limit.isHidden() and all(b.isHidden() for b in dlg.rate_boxes.values())
+    assert set(dlg.rate_boxes) == set(rates.values())
+    texts = [dlg.channel_list.item(i).text() for i in range(dlg.channel_list.count())]
+    some = next(iter(rates))
+    assert any(t.startswith(some) and f"{rates[some]:g} sps" in t for t in texts)
+    assert "nothing is resampled" in dlg.rate_note.text()
+    # all channels, high rates only: kept by the recording
+    dlg.rate_mode.setCurrentIndex(dlg.rate_mode.findData("high"))
+    assert not dlg.rate_limit.isHidden()
+    high = sorted(r for r in set(rates.values()) if r >= 20)
+    assert f"Records the channels of 20 sps and more: {sum(1 for r in rates.values() if r >= 20)} now" in dlg.rate_note.text()
+    rid = dlg.start_recording()
+    s = next(x for x in engine.recorder.sessions() if x["id"] == rid)
+    assert s["sids"] is None and s["rates"] == {"mode": "high", "limit": 20.0}
+    assert dlg.table.topLevelItem(0).text(3) == "all channels, 20 sps and more"
+    # only the rates ticked: none ticked is refused
+    dlg.rate_mode.setCurrentIndex(dlg.rate_mode.findData("only"))
+    assert all(not b.isHidden() for b in dlg.rate_boxes.values())
+    assert dlg.start_recording() is None and "Tick at least one sample rate" in dlg.message.text()
+    low = min(rates.values())
+    dlg.rate_boxes[low].setChecked(True)
+    rid = dlg.start_recording()
+    assert next(x for x in engine.recorder.sessions() if x["id"] == rid)["rates"] == {"mode": "only", "rates": [low]}
+    # chosen channels: the rate choice ticks the channels of that rate
+    dlg.chosen_radio.setChecked(True)
+    dlg.rate_mode.setCurrentIndex(dlg.rate_mode.findData("low"))
+    dlg.rate_limit.setValue(int(max(rates.values())))
+    want = sorted(sid for sid, r in rates.items() if r < max(rates.values()))
+    assert dlg.ticked() == want and want
+    rid = dlg.start_recording()
+    s = next(x for x in engine.recorder.sessions() if x["id"] == rid)
+    assert s["sids"] == want and s["rates"] is None
+    assert high is not None
+    dlg.reject()
+
+
 def test_record_dialog_is_a_window_with_a_divider(make_engine, qapp):
     """Minimize and maximize buttons; the divider between the recordings list and the new
     recording form is dragged to give the list more room, and kept for the next time."""
