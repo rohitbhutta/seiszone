@@ -679,7 +679,7 @@ class DataServerWindow(QDialog):
             return False
         if not r.get("receive"):
             self.add_note.setText(f"{r['ip']}:{port} added. Its Receive GCF is off: {r.get('name') or 'that PC'} is asked "
-                                  "to switch it on - click Yes there (or Sources > Receive GCF > Listen there).")
+                                  "to switch it on - click Yes there (or Sources > Receive GCF > Start there).")
             self.add_note.setStyleSheet(f"color: {theme.COLORS['warn']};")
         return True
 

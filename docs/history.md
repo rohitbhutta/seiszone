@@ -4,6 +4,21 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-16 - 2.7.4: Start instead of Listen; Help > What's new (NOT pushed)
+
+* The user (screenshot of the Sources panel): "change the word from listen to start". The Sources
+  panel's Listen button and right-click item are now **Start** (Start / Stop / Remove), with the
+  tooltips, the hints in the main and Data server windows, README, user guide and manual source.
+  "Listening" (the state) and "Listen on" (the bind address) are unchanged.
+* The user: a Help item with the changelog of the last version, and What's new shown when an
+  update is offered. New `seiszone/whats_new.py` (one entry per version, newest first; 2.2.0,
+  2.3.0 and 2.7.3 from their published release notes). **Help > What's new** (WhatsNewDialog)
+  shows this version, then the earlier ones. Check for updates with nothing newer says so with a
+  **What's new** button. `installer/publish.py` now takes the release notes from whats_new.py
+  (the update window of every older copy shows them under What's new) and refuses a version
+  without an entry; `--notes` / `--notes-file` still work. Tests: tests/test_whats_new.py, the
+  update and Help menu tests, the screen-fit test.
+
 ## 2026-12-07 - 2.7.3: names per station, not per channel (security review)
 
 * The review of 2.7.2: one channel over a link was enough to name a whole station, so a sender

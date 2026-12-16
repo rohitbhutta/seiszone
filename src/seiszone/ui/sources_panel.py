@@ -10,7 +10,7 @@
 
 State (2.7.0, two colours only): a green dot and "Listening" while data arrive (within LIVE_AGE
 s, or three records' time for a slow channel); a red dot otherwise - "Stopped" when the user
-stopped it, "No data" (with the reason) when it is on but nothing comes. Listen / Stop (buttons
+stopped it, "No data" (with the reason) when it is on but nothing comes. Start / Stop (buttons
 above the tree, and the context menu) switch the selected source or port on and off
 (engine.set_enabled / set_listening); Remove (here and in the toolbar) removes a source, or a
 computer that sends to this PC (engine.remove_peer: its channels go, it is told, it takes this PC
@@ -55,8 +55,8 @@ COLUMNS = ["Name", "Address", "Kind", "State", "Packets", "Last packet"]
 LISTENING, NO_DATA, STOPPED_TEXT = "Listening", "No data", "Stopped"
 LIVE_AGE = 120.0                    # s: data newer than this (or 3 records' time) count as arriving
 RECEIVING_STATE = "receiving"       # core/links.RECEIVING
-LISTEN_TIP = "Stopped: click Listen (above the list, or right-click) to receive again."
-STOP_TIP = "Stop (above the list, or right-click) stops receiving here; Listen starts it again."
+LISTEN_TIP = "Stopped: click Start (above the list, or right-click) to receive again."
+STOP_TIP = "Stop (above the list, or right-click) stops receiving here; Start receives again."
 REMOVE_TIP = "Remove (toolbar, or right-click): its channels go, and it is told to stop sending here."
 C_NAME, C_ADDR, C_KIND, C_STATE, C_PACK, C_LAST = range(len(COLUMNS))
 KIND_TEXT = {"seedlink": "SeedLink", "gcf-udp": "GCF UDP", "gcf-tcp": "GCF TCP"}
@@ -184,11 +184,11 @@ class SourcesPanel(QWidget):
         add = QPushButton(theme.icon("add"), "Add source")
         add.setToolTip("Add an instrument or SeedLink server by its IP address and port")
         add.clicked.connect(lambda: self.add_source())
-        self.listen_button = QPushButton(theme.icon("reconnect"), "Listen")
+        self.listen_button = QPushButton(theme.icon("reconnect"), "Start")
         self.listen_button.setToolTip("Receive again on the selected source or port")
         self.listen_button.clicked.connect(lambda _=False: self.listen_selected(True))
         self.stop_button = QPushButton(theme.icon("stop"), "Stop")
-        self.stop_button.setToolTip("Stop receiving on the selected source or port (Listen starts it again)")
+        self.stop_button.setToolTip("Stop receiving on the selected source or port (Start receives again)")
         self.stop_button.clicked.connect(lambda _=False: self.listen_selected(False))
         self.remove_button = QPushButton(theme.icon("remove"), "Remove")
         self.remove_button.setToolTip("Remove the selected source, or the selected computer that sends to this PC")
@@ -710,7 +710,7 @@ class SourcesPanel(QWidget):
         target = self.listen_target(item)
         if target is not None:
             m.addSeparator()
-            m.addAction(theme.icon("reconnect"), "Listen", lambda: self.listen_selected(True)).setEnabled(not target[2])
+            m.addAction(theme.icon("reconnect"), "Start", lambda: self.listen_selected(True)).setEnabled(not target[2])
             m.addAction(theme.icon("stop"), "Stop", lambda: self.listen_selected(False)).setEnabled(target[2])
         if key and key[0] in ("source", "station"):
             src = self.config.source(key[1]) or {}

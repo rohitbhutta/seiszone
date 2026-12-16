@@ -345,6 +345,34 @@ def test_publish_checks_the_build_and_writes_the_checksum(tmp_path, monkeypatch)
     assert updater.signature_ok(VERSION, SETUP_SHA, base64.b64decode(sig.read_text()), keys=(TEST_PUBLIC,))
 
 
+def test_publish_takes_whats_new_from_the_changelog(tmp_path, monkeypatch, capsys):
+    """2.7.4: every update says what is new - the release's notes come from whats_new.py, and a
+    version without an entry there is not published (also not with --notes)."""
+    from seiszone import whats_new
+    publish = _publish()
+    setup, check, key = tmp_path / "SeismoVerseSetup.exe", tmp_path / "version_check.txt", tmp_path / "signing.key"
+    setup.write_bytes(SETUP_BYTES)
+    check.write_text(f"SeismoVerse {VERSION}\nexit code 0\n")
+    os.utime(check, (time.time() - 60, time.time() - 60))
+    key.write_text(TEST_SECRET.hex() + "\n")
+    for name, value in (("SETUP", setup), ("VERSION_CHECK", check), ("SHA_FILE", tmp_path / "s.sha256"),
+                        ("SIG_FILE", tmp_path / "s.sig"), ("KEY_FILE", key)):
+        monkeypatch.setattr(publish, name, str(value))
+    monkeypatch.setattr(publish, "TRUSTED_KEYS", (TEST_PUBLIC,))
+    monkeypatch.setattr(publish, "_gh", lambda *a, **k: pytest.fail("gh called in a dry run"))
+    monkeypatch.setattr(publish.subprocess, "run", lambda *a, **k: pytest.fail("command run in a dry run"))
+    assert publish.release_notes() == whats_new.release_notes(VERSION)
+    assert publish.main(["--dry-run"]) == 0                         # no --notes: whats_new.py
+    out = capsys.readouterr().out
+    assert f"## What's new in SeismoVerse {VERSION}" in out and whats_new.notes(VERSION) in out
+    # a version without an entry: nothing is published, whatever notes are given
+    monkeypatch.setattr(publish, "VERSION", "0.0.1")
+    with pytest.raises(publish.PublishError, match="has no entry for 0.0.1"):
+        publish.release_notes()
+    assert publish.main(["--notes", "x", "--dry-run"]) == 1
+    assert "has no entry for 0.0.1" in capsys.readouterr().err
+
+
 def test_installer_reopens_seismoverse_after_an_update():
     with open(os.path.join(ROOT, "installer", "SeisZone.iss"), encoding="utf-8-sig") as fh:
         iss = fh.read()

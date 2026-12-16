@@ -8,7 +8,11 @@
     setup closes SeismoVerse, updates it and opens it again.
   * check_for_updates(): Help > Check for updates (manual: always answers) and the automatic
     check once a day, at start and while SeismoVerse keeps running (only when a newer, not
-    skipped version exists does a window open; Later offers it again the next day).
+    skipped version exists does a window open; Later offers it again the next day). When this
+    is the newest version it says so, with a What's new button (2.7.4).
+  * WhatsNewDialog (2.7.4): Help > What's new - what changed in this version, then the earlier
+    ones (seiszone/whats_new.py; the same text is the GitHub release's notes, which the update
+    window of an older SeismoVerse shows).
 
 config["updates"]: {"check": bool, "last_check": time, "skip": "version not to offer again"}.
 """
@@ -18,10 +22,10 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QTextBrowser,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
+                               QPushButton, QTextBrowser, QVBoxLayout)
 
-from .. import APP_NAME, VERSION
+from .. import APP_NAME, VERSION, whats_new
 from ..core import updater
 from . import theme
 
@@ -197,8 +201,7 @@ def check_for_updates(window, config, manual):
         if not updater.is_newer(release.version):
             log.info("update check: %s %s is the newest version", APP_NAME, VERSION)
             if manual:
-                QMessageBox.information(window, f"{APP_NAME} update",
-                                        f"{APP_NAME} {VERSION} is the newest version.")
+                say_newest(window)
             return
         if not manual and (config.get("updates") or {}).get("skip") == release.version:
             log.info("update check: %s is available but skipped by the user", release.version)
@@ -209,3 +212,44 @@ def check_for_updates(window, config, manual):
     check.finished.connect(finished, Qt.QueuedConnection)
     check.start()
     return check
+
+
+def say_newest(window):
+    """Help > Check for updates found nothing newer: say so, with a What's new button that opens
+    Help > What's new (window.open_whats_new). Not blocking: live data keep flowing behind it."""
+    box = QMessageBox(QMessageBox.Information, f"{APP_NAME} update", f"{APP_NAME} {VERSION} is the newest version.",
+                      QMessageBox.Ok, window)
+    box.whats_new_button = box.addButton("What's new", QMessageBox.ActionRole)
+    box.whats_new_button.setToolTip(f"What changed in {APP_NAME} {VERSION}")
+    box.setDefaultButton(QMessageBox.Ok)
+    box.setAttribute(Qt.WA_DeleteOnClose)
+
+    def clicked(button):
+        if button is box.whats_new_button:
+            window.open_whats_new()
+
+    box.buttonClicked.connect(clicked)
+    box.finished.connect(lambda *_: setattr(window, "_newest_box", None))
+    window._newest_box = box
+    box.open()
+    return box
+
+
+class WhatsNewDialog(QDialog):
+    """Help > What's new: what changed in this version (seiszone/whats_new.py), the earlier
+    versions below it."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"What's new in {APP_NAME}")
+        self.setWindowIcon(theme.app_icon())
+        self.resize(600, 480)
+        self.text = QTextBrowser()
+        self.text.setOpenExternalLinks(True)
+        self.text.setMarkdown(whats_new.page(VERSION))
+        box = QDialogButtonBox(QDialogButtonBox.Close)
+        box.button(QDialogButtonBox.Close).setDefault(True)
+        box.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.text, 1)
+        lay.addWidget(box)

@@ -28,7 +28,7 @@ from .export_dialog import ExportDialog
 from .log_panel import LogPanel
 from .record_dialog import RecordDialog
 from .screen_fit import keep_on_screen
-from .update_dialog import UpdateDialog, check_for_updates
+from .update_dialog import UpdateDialog, WhatsNewDialog, check_for_updates
 from .server_window import DataServerWindow
 from .settings_dialog import SettingsDialog
 from .sources_panel import SourcesPanel
@@ -241,6 +241,8 @@ class MainWindow(QMainWindow):
         self.act_about = A("About", self.open_about, "app", f"About {APP_NAME}")
         self.act_quit = A("Quit", self.request_quit, None, f"Stop {APP_NAME} completely", "Ctrl+Q")
         self.act_guide = A("User guide", self.open_user_guide, None, "Open the SeismoVerse user guide", "F1")
+        self.act_whats_new = A("What's new", self.open_whats_new, None,
+                               f"What changed in {APP_NAME} {VERSION}, and in the earlier versions")
         self.act_logs = A("Log folder", lambda: open_folder(paths.log_dir()), None, paths.log_dir())
         self.act_updates = A("Check for updates...", lambda: self.check_updates(manual=True), None,
                              f"Look for a newer {APP_NAME} on GitHub (nothing about this PC is sent)")
@@ -281,6 +283,7 @@ class MainWindow(QMainWindow):
         m.addAction(self._action("Manage recordings...", self.open_record_dialog))
         m = mb.addMenu("&Help")
         m.addAction(self.act_guide)
+        m.addAction(self.act_whats_new)
         m.addAction(self.act_logs)
         m.addSeparator()
         m.addAction(self.act_updates)
@@ -445,7 +448,7 @@ class MainWindow(QMainWindow):
                       c["ok"] if k else (None if sl.get("server_on") else c["danger"]),
                       "\n".join(f"{x.get('name') or x.get('ip')} ({x.get('ip')})" for x in live)
                       or ("Waiting for other SeismoVerse PCs to send (Sources > Receive SeedLink)" if sl.get("server_on")
-                          else "The SeedLink server is stopped: nothing can arrive (Sources > SeedLink server > Listen)"))
+                          else "The SeedLink server is stopped: nothing can arrive (Sources > SeedLink server > Start)"))
             self.st["seedlink_in"].show()
         else:
             self.st["seedlink_in"].hide()
@@ -686,6 +689,10 @@ class MainWindow(QMainWindow):
         if updater.automatic_check_allowed(self.config.get("updates") or {}):
             return self.check_updates(manual=False)
         return None
+
+    def open_whats_new(self):
+        """Help > What's new (also the What's new button when Check for updates finds nothing newer)."""
+        return self._open("whats_new", lambda: WhatsNewDialog(self), modal=False)
 
     def open_update(self, release):
         return self._open("update", lambda: UpdateDialog(release, self.config, self), modal=False)

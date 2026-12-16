@@ -1,0 +1,41 @@
+"""2.7.4, the user: "add an option into the help section for the last updated changelog" and
+"push What's New when any updates are pushing". seiszone/whats_new.py: one entry per version,
+newest first; Help > What's new shows this version first; the GitHub release's notes (what the
+update window of an older SeismoVerse shows) come from the same entry."""
+
+from seiszone import APP_NAME, VERSION, whats_new
+from seiszone.core.updater import parse_version
+
+
+def test_this_version_has_its_whats_new():
+    text = whats_new.notes(VERSION)
+    assert text, f"src/seiszone/whats_new.py has no entry for {VERSION}: write what is new in it"
+    assert whats_new.ENTRIES[0][0] == VERSION          # the newest entry is the program's own version
+
+
+def test_entries_newest_first_one_per_version():
+    versions = [v for v, _ in whats_new.ENTRIES]
+    keys = [parse_version(v) for v in versions]
+    assert all(k is not None and ".".join(map(str, k)) == v for k, v in zip(keys, versions)), versions
+    assert keys == sorted(set(keys), reverse=True), versions
+    for v, text in whats_new.ENTRIES:
+        assert text.strip(), v
+    assert "Start" in whats_new.notes("2.7.4") and "What's new" in whats_new.notes("2.7.4")
+
+
+def test_release_notes_for_github():
+    rn = whats_new.release_notes(VERSION)
+    assert rn.startswith(f"## What's new in {APP_NAME} {VERSION}\n\n")
+    assert whats_new.notes(VERSION) in rn and "Check for updates" in rn
+    assert whats_new.release_notes("0.0.1") is None and whats_new.notes("0.0.1") is None
+
+
+def test_help_page_this_version_first_then_the_earlier_ones():
+    page = whats_new.page("2.7.3")
+    assert page.startswith(f"## What's new in {APP_NAME} 2.7.3\n")
+    assert "## Earlier versions" in page and f"### {APP_NAME} 2.3.0" in page and f"### {APP_NAME} 2.2.0" in page
+    assert "2.7.4" not in page                          # a newer version is not shown in an older one
+    assert page.index("2.3.0") < page.index("2.2.0")
+    oldest = whats_new.page("2.2.0")
+    assert "Earlier versions" not in oldest
+    assert "No notes were written" in whats_new.page("0.0.1")

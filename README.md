@@ -8,7 +8,7 @@ SeedLink so other programs can read it.
 It is built only on open standards: SeedLink 3, Guralp GCF / Scream protocol, Kelunji Gecko
 telemetry framing, miniSEED 2 and FDSN StationXML.
 
-Version 2.7.3 (named SeisZone up to 1.9.0). User manual (Word and PDF): `docs/manual/`. Python 3.14, PySide6 (Qt 6), pyqtgraph, numpy, scipy.
+Version 2.7.4 (named SeisZone up to 1.9.0). User manual (Word and PDF): `docs/manual/`. Python 3.14, PySide6 (Qt 6), pyqtgraph, numpy, scipy.
 
 ## Features
 
@@ -47,7 +47,7 @@ Version 2.7.3 (named SeisZone up to 1.9.0). User manual (Word and PDF): `docs/ma
   also both at once to different PCs; removing a link on either PC ends it on both.
 * **Recording at the original or a custom sample rate** (custom: filtered and resampled down,
   never above an instrument's rate).
-* **Sources panel** with green Listening / red Stopped or No data, and Listen / Stop / Remove for
+* **Sources panel** with green Listening / red Stopped or No data, and Start / Stop / Remove for
   every instrument and port. Every window fits every screen size (long content scrolls).
 * **Recordings window** of its own (minimize, maximize, a divider to size the recordings list).
 * **Spectrum** of the visible data, tray icon, start with Windows, dark and light colours,

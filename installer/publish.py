@@ -3,9 +3,15 @@ repository (core/updater.py RELEASES_REPO), so SeismoVerse on any computer finds
 Help > Check for updates (and the daily check). The source repository stays private.
 
     python installer/build.py                                   build first (as always)
-    python installer/publish.py --notes "What's new ..."       publish it
-    python installer/publish.py --notes-file notes.md          What's new from a file (Markdown)
-    python installer/publish.py --notes "..." --dry-run        only show what would be done
+    python installer/publish.py                                 publish it (What's new from whats_new.py)
+    python installer/publish.py --dry-run                       only show what would be done
+    python installer/publish.py --notes-file notes.md          What's new from a file instead (Markdown)
+    python installer/publish.py --notes "What's new ..."       or as text
+
+What's new (2.7.4): every version must have its entry in src/seiszone/whats_new.py before it is
+published - Help > What's new shows it in the program, and it becomes the release's notes, which
+the update window of every older SeismoVerse shows when it offers this version. Without an entry
+nothing is published (also not with --notes / --notes-file).
 
 What it does:
   1. checks that build/dist/SeismoVerseSetup.exe is the build of this version (the build's own
@@ -36,7 +42,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
-from seiszone import APP_NAME, VERSION  # noqa: E402
+from seiszone import APP_NAME, VERSION, whats_new  # noqa: E402
 from seiszone.core import ed25519  # noqa: E402
 from seiszone.core.updater import (RELEASES_REPO, SETUP_ASSET, SHA_ASSET, SIG_ASSET, TRUSTED_KEYS,  # noqa: E402
                                    signature_ok, signed_message)
@@ -148,6 +154,18 @@ def write_sig_file(digest, secret, version=None, out=None):
     return sig
 
 
+def release_notes(version=None):
+    """What's new in this version from src/seiszone/whats_new.py (the release's notes);
+    PublishError when the version has no entry there - every update must say what is new."""
+    version = version or VERSION
+    text = whats_new.release_notes(version)
+    if text is None:
+        raise PublishError(f"src/seiszone/whats_new.py has no entry for {version}: write what is new in this "
+                           "version there first (Help > What's new shows it, and the update window of every "
+                           "older SeismoVerse shows it when it offers this version).")
+    return text
+
+
 def release_command(notes_file, repo=RELEASES_REPO, version=None, setup=None, sha_file=None, sig_file=None):
     version, setup, sha_file, sig_file = version or VERSION, setup or SETUP, sha_file or SHA_FILE, sig_file or SIG_FILE
     return ["gh", "release", "create", f"v{version}", setup, sha_file, sig_file, "--repo", repo,
@@ -165,9 +183,9 @@ def _gh(args, check=True):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=f"Publish {APP_NAME} {VERSION} as an update on GitHub")
-    g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--notes", help="What's new in this version (text)")
-    g.add_argument("--notes-file", help="What's new in this version (a Markdown file)")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--notes", help="What's new in this version (text; default: its entry in whats_new.py)")
+    g.add_argument("--notes-file", help="What's new in this version (a Markdown file; default: whats_new.py)")
     g.add_argument("--new-key", action="store_true", help="make the publisher's signing key once")
     p.add_argument("--repo", default=RELEASES_REPO, help=f"the public releases repository (default {RELEASES_REPO})")
     p.add_argument("--dry-run", action="store_true", help="check and show the command, publish nothing")
@@ -178,6 +196,7 @@ def main(argv=None):
             print(f"Signing key made: {KEY_FILE}\nKeep a copy offline (USB stick). Public key - put it into "
                   f"src/seiszone/core/updater.py TRUSTED_KEYS:\n  {pub}")
             return 0
+        notes = release_notes()
         secret = load_key()
         check_build()
         digest = write_sha_file()
@@ -187,11 +206,13 @@ def main(argv=None):
         if notes_file is None:
             fd, notes_file = tempfile.mkstemp(suffix=".md", prefix="release_notes_")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(a.notes.strip() + "\n")
+                fh.write((a.notes.strip() + "\n") if a.notes else notes)
         elif not os.path.isfile(notes_file):
             raise PublishError(f"{notes_file} does not exist.")
         cmd = release_command(notes_file, repo=a.repo)
         if a.dry_run:
+            with open(notes_file, encoding="utf-8") as fh:
+                print("What's new (the release's notes):\n" + fh.read().rstrip())
             print("dry run - would run:\n  " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
             return 0
         if _gh(["repo", "view", a.repo, "--json", "visibility", "-q", ".visibility"], check=False).returncode:

@@ -252,13 +252,13 @@ def test_sources_panel_context_actions_call_the_engine(make_engine, qapp, monkey
     assert requested == [["WB.KUM.0J.HNE", "WB.KUM.0J.HNN", "WB.KUM.0J.HNZ"]]
     find_action(menu, "Reconnect").trigger()
     assert ("reconnect", "fake1") in engine.calls
-    assert not find_action(menu, "Listen").isEnabled() and find_action(menu, "Stop").isEnabled()
+    assert not find_action(menu, "Start").isEnabled() and find_action(menu, "Stop").isEnabled()
     find_action(menu, "Stop").trigger()
     assert ("set_enabled", "fake1", False) in engine.calls
     assert panel.tree.topLevelItem(0).text(C_STATE) == "Stopped"
     menu = panel.build_menu(panel.tree.topLevelItem(0))
     assert not find_action(menu, "Reconnect").isEnabled()
-    find_action(menu, "Listen").trigger()
+    find_action(menu, "Start").trigger()
     assert ("set_enabled", "fake1", True) in engine.calls
 
     title, data = panel.properties("fake1")
@@ -303,8 +303,9 @@ def test_sources_panel_receive_rows_listen_stop_and_remove(make_engine, qapp, mo
     # the user's case: data from another PC count as a source receiving (not "0 of 0")
     assert panel.summary.text() == "4 of 4 sources receiving"
     assert "Receive SeedLink :18000: 1 of 1 receiving" in panel.summary.toolTip()
-    # Stop / Listen on a port
+    # Stop / Start on a port
     panel.tree.setCurrentItem(gcf)
+    assert panel.listen_button.text() == "Start"
     assert panel.stop_button.isEnabled() and not panel.listen_button.isEnabled()
     assert not panel.remove_button.isEnabled() and not panel.can_remove()
     panel.stop_button.click()

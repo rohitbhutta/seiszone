@@ -148,9 +148,9 @@ connects to it instead; see **Gecko recorder does not appear / port in use** in 
   * a **red** dot otherwise: **Stopped** (you stopped it) or **No data** with the reason (for
     example "No data - connecting", "No data - no Gecko connected", "No data - port 58772 is used
     by another program").
-* **Listen / Stop / Remove** (buttons above the Sources list, also on the right-click menu):
+* **Start / Stop / Remove** (buttons above the Sources list, also on the right-click menu):
   **Stop** stops receiving on the selected instrument or port (Gecko receiver, Receive GCF,
-  Receive SeedLink, SeedLink server); **Listen** starts it again; both are saved. An instrument
+  Receive SeedLink, SeedLink server); **Start** receives again; both are saved. An instrument
   that sends both GCF and SeedLink is received both ways until you stop one. **Remove** (here or
   in the toolbar) removes the selected instrument, or the selected computer that sends to this PC:
   its channels leave the lists, its data are no longer used, and it is told to stop sending (it
@@ -497,7 +497,7 @@ earlier viewer's Network Control ("My Server" page). It has two tabs:
   disk space the buffer pauses until there is room again.
 
 Receiving is not a tab any more (2.7.0): the **Sources** panel shows **Receive GCF :1567** and
-**Receive SeedLink :18000** with **Listen / Stop**, and each computer that sends to this PC as a
+**Receive SeedLink :18000** with **Start / Stop**, and each computer that sends to this PC as a
 row of its own (**Remove** it there).
 
 **Two SeismoVerse PCs.** PC 1 has the instruments, PC 2 should show the same channels. Both PCs
@@ -511,7 +511,7 @@ need SeismoVerse 2.7.0 or newer.
    (VPN, another router) is not found this way: type its address in **Send to a computer**.
 3. If PC 2 does not receive yet, **PC 2 asks its user**: "SeismoVerse on PC-1 (192.168.1.102) wants
    to send all its data to this PC. Receive it?" Click **Yes** on PC 2. (Or select **Receive GCF**
-   / **Receive SeedLink** in PC 2's Sources panel and click **Listen**.)
+   / **Receive SeedLink** in PC 2's Sources panel and click **Start**.)
 4. Within seconds PC 2's Sources panel shows PC 1 under **Receive GCF :1567** (or **Receive
    SeedLink :18000**) with a green **Listening**, and the status bar **Receive GCF :1567 - 1
    computer**. The channels keep their own names (KA.KAND.0J.HNZ on PC 1 is KA.KAND.0J.HNZ on PC
@@ -632,7 +632,7 @@ SeismoVerse starts again.
   is usually the router, not a PC. Remove it, then click **Find SeismoVerse PCs** and **Send to
   this PC** (or type PC 2's address: `ipconfig` on PC 2 shows it).
 * "its Receive is OFF": on PC 2 click **Yes** on the question, or select **Receive GCF** in PC 2's
-  Sources panel and click **Listen**. PC 2's status bar then shows **Receive GCF :1567**.
+  Sources panel and click **Start**. PC 2's status bar then shows **Receive GCF :1567**.
 * "18000 is the SeedLink port": the computer was typed with port 18000 in the GCF tab. Remove it
   there and add it in the **Send - SeedLink over TCP** tab (or leave the port empty for GCF).
 * Find shows nothing: both PCs must run SeismoVerse 2.6.0 or newer (2.7.0 for SeedLink) on the
@@ -742,7 +742,11 @@ SeismoVerse looks for one once a day: a little after it starts and, while it kee
 every day after that, so a PC that is never restarted gets updates too (Settings > Program >
 "Check for updates once a day", on by default; only the installed program, not a run from the
 source folder). **Help > Check for updates...** looks at once. Nothing about the PC or its data is
-sent.
+sent. When it finds no newer version, its **What's new** button shows what changed in the version
+you have.
+
+**Help > What's new** shows what changed in the installed version, and in the earlier versions
+below it.
 
 When a newer version exists, the update window shows What's new and **Download and install**:
 SeismoVerse downloads the installer, refuses it unless the release carries the publisher's

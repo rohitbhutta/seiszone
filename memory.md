@@ -18,6 +18,9 @@ site-specific configuration are kept outside this public repository.
   (`screen_fit.install`). `tests/test_screen_fit.py` checks every window at 800 × 560 points with its buttons in
   view — add each new window there.
 * Version numbers only ever go up (an installed copy accepts only a higher version as an update).
+* **Every version gets a What's new entry** in `src/seiszone/whats_new.py` before it is published: Help > What's new
+  shows it, and `installer/publish.py` makes it the release's notes, which the update window of every older copy
+  shows when it offers the update. `publish.py` refuses a version without one.
 * The release signing key stays in `%USERPROFILE%\.seismoverse-release\signing.key` — never commit, upload or
   print it; keep an offline copy (without it no update can be published that SeismoVerse will accept).
 
@@ -42,7 +45,8 @@ site-specific configuration are kept outside this public repository.
 * **Build:** `python installer/build.py` → `build/dist/SeismoVerseSetup.exe` (PySide6/Qt 6.12, pinned — the last
   Qt that runs on Windows 10; `build.py` refuses another Qt).
 * **Publish an update:** raise the version in `src/seiszone/__init__.py`, `installer/version_info.txt` and
-  `installer/SeisZone.iss`, build, then `python installer/publish.py --notes-file notes.md` (dry run first). The
+  `installer/SeisZone.iss`, write its entry in `src/seiszone/whats_new.py`, build, then
+  `python installer/publish.py` (`--dry-run` first: it prints the What's new it will publish). The
   release goes to the public, installers-only repo `rohitbhutta/seismoverse-releases`, signed; the daily update
   check and **Help > Check for updates** pick it up.
 

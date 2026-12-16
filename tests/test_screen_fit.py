@@ -81,6 +81,7 @@ def test_every_window_fits_a_small_screen(qapp, engine):
     from seiszone.ui.server_window import DataServerWindow
     from seiszone.ui.settings_dialog import SettingsDialog
     from seiszone.ui.sources_panel import PropertiesDialog
+    from seiszone.ui.update_dialog import WhatsNewDialog
     from seiszone.ui.viewer_dialogs import CalibrationDialog, ChannelPickerDialog
     cfg = engine.config
     add = AddSourceDialog(engine, cfg)
@@ -89,7 +90,7 @@ def test_every_window_fits_a_small_screen(qapp, engine):
                ("Data server", DataServerWindow(engine, cfg)), ("Settings", SettingsDialog(engine, cfg)),
                ("Export", ExportDialog(engine, cfg)), ("About", AboutDialog(cfg)),
                ("Properties", PropertiesDialog("x", {f"k{i}": i for i in range(80)})),
-               ("External tools", ExternalToolsDialog(cfg)),
+               ("External tools", ExternalToolsDialog(cfg)), ("What's new", WhatsNewDialog()),
                ("Filter", FilterDesignDialog(cfg, lambda *a: None)),
                ("Channels", ChannelPickerDialog(engine, [])),
                ("Calibration", CalibrationDialog(cfg, engine, "WB.KUM.0J.HNZ"))]

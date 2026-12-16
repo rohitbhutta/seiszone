@@ -1273,6 +1273,8 @@ def test_check_for_updates_from_the_help_menu(qapp, window, monkeypatch):
     assert window.check_updates_at_start() is None                  # tests: never automatic
     said = []
     monkeypatch.setattr(update_dialog.QMessageBox, "information", lambda *a: said.append(a[2]))
+    monkeypatch.setattr(update_dialog, "say_newest",
+                        lambda w: said.append(f"SeismoVerse {VERSION} is the newest version."))
 
     def run(manual=True):
         window.check_updates(manual=manual)
@@ -1313,6 +1315,44 @@ def test_check_for_updates_from_the_help_menu(qapp, window, monkeypatch):
     run(manual=True)
     assert window.dialogs.get("update") is not None
     window.dialogs["update"].close()
+
+
+def test_whats_new_in_the_help_menu_and_after_check_for_updates(qapp, window, monkeypatch):
+    """2.7.4, the user: a Help item with the changelog of the last version; Check for updates
+    that finds nothing newer offers it too."""
+    from seiszone import whats_new
+    from seiszone.core import updater
+    assert window.act_whats_new.text() == "What's new"
+    helps = [m for m in window.menuBar().findChildren(type(window.window_menu)) if m.title() == "&Help"]
+    acts = [a for a in helps[0].actions() if a.text()]
+    assert [a.text() for a in acts][:3] == ["User guide", "What's new", "Log folder"]
+    window.act_whats_new.trigger()
+    dlg = window.dialogs.get("whats_new")
+    try:
+        assert dlg is not None and dlg.isVisible() and not dlg.isModal()
+        shown = dlg.text.toPlainText()
+        assert f"What's new in SeismoVerse {VERSION}" in shown and "Earlier versions" in shown
+        assert whats_new.notes(VERSION) and "is now called Start" in shown      # the 2.7.4 entry, as text
+        assert window.open_whats_new() is dlg                       # a second time: the same window
+    finally:
+        dlg.close()
+    pump(qapp, 0.1)
+    assert window.dialogs.get("whats_new") is None
+    # Help > Check for updates with nothing newer: says so, and its What's new button opens it
+    monkeypatch.setattr(updater, "latest_release", lambda: _release(VERSION))
+    window.check_updates(manual=True)
+    end = time.time() + 5
+    while getattr(window, "_update_check", None) is not None and time.time() < end:
+        pump(qapp, 0.05)
+    box = window._newest_box
+    assert box.isVisible() and box.text() == f"SeismoVerse {VERSION} is the newest version."
+    box.whats_new_button.click()                                    # closes the box, opens What's new
+    pump(qapp, 0.1)
+    assert window._newest_box is None
+    dlg = window.dialogs.get("whats_new")
+    assert dlg is not None and dlg.isVisible()
+    dlg.close()
+    pump(qapp, 0.1)
 
 
 def test_update_window_downloads_checks_and_starts_the_installer(qapp, window, monkeypatch):

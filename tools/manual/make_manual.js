@@ -156,7 +156,7 @@ P("When SeismoVerse starts it connects to all your saved sources by itself. Only
 IMG("01_main_window.png", "The main window: sources (left), channels (centre), log (bottom) and the status bar.");
 TABLE(["Part", "What it shows"], [
   ["**Toolbar**", "Add source, Remove, Reconnect, Open viewer, Record, Export, Data server, Settings, About."],
-  ["**Sources** (left)", "Your instruments and servers, the **Gecko receiver** (Gecko recorders connected to this PC), **Receive GCF** and **Receive SeedLink** (other SeismoVerse PCs that send here, one row each) and the **SeedLink server** (programs reading data from this PC). Buttons **Listen**, **Stop** and **Remove** above the list."],
+  ["**Sources** (left)", "Your instruments and servers, the **Gecko receiver** (Gecko recorders connected to this PC), **Receive GCF** and **Receive SeedLink** (other SeismoVerse PCs that send here, one row each) and the **SeedLink server** (programs reading data from this PC). Buttons **Start**, **Stop** and **Remove** above the list."],
   ["**Channels** (centre)", "One row per channel with its rate, newest sample, latency, packets and gaps (chapter 6)."],
   ["**Log** (bottom)", "What SeismoVerse is doing, with warnings and errors. Type in the filter box to find lines."],
   ["**Status bar**", "Sources receiving, Gecko links, SeedLink clients, recording state, free disk space and the PC clock check."],
@@ -164,11 +164,11 @@ TABLE(["Part", "What it shows"], [
 P("The dot in front of each source and port has two colours only:");
 TABLE(["Dot", "State", "Meaning"], [
   ["Green", "**Listening**", "data arrive (within the last 2 minutes)"],
-  ["Red", "**Stopped**", "you stopped it (click **Listen** to receive again)"],
+  ["Red", "**Stopped**", "you stopped it (click **Start** to receive again)"],
   ["Red", "**No data** - reason", "on, but nothing arrives - for example \"No data - connecting\", \"No data - no Gecko connected\""],
 ], [0.7, 1.1, 2.5]);
 IMG("11_sources.png", "Sources: an instrument, the Gecko receiver, two receiving ports with the computers that send here, and the SeedLink server.", 300);
-P("**Stop** (above the list, or right-click) stops receiving on the selected instrument or port - the Gecko receiver, Receive GCF, Receive SeedLink or the SeedLink server; **Listen** starts it again. Both are saved. An instrument that sends both GCF and SeedLink is received both ways until you stop one. **Remove** (above the list or in the toolbar) removes the selected instrument, or the selected computer that sends to this PC: its channels go, its data are no longer used, and it is told to stop sending. **N of M sources receiving** counts the instruments, the Gecko recorders connected to this PC and the computers that send here; the channels of another PC keep their descriptions (site names), over GCF and over SeedLink.");
+P("**Stop** (above the list, or right-click) stops receiving on the selected instrument or port - the Gecko receiver, Receive GCF, Receive SeedLink or the SeedLink server; **Start** receives again. Both are saved. An instrument that sends both GCF and SeedLink is received both ways until you stop one. **Remove** (above the list or in the toolbar) removes the selected instrument, or the selected computer that sends to this PC: its channels go, its data are no longer used, and it is told to stop sending. **N of M sources receiving** counts the instruments, the Gecko recorders connected to this PC and the computers that send here; the channels of another PC keep their descriptions (site names), over GCF and over SeedLink.");
 P("The panels can be moved, closed and opened again from the **View** menu. The window size and layout are remembered on each PC. **View > Reset window layout** puts the Sources and Log panels back in their standard places, as on a new PC. The **Window** menu opens a new viewer, brings an open viewer to the front or closes all viewers.");
 NOTE("If the status bar says for example **PC clock 19.0 s fast - corrected**, the PC clock is wrong, but SeismoVerse still uses the correct UTC from internet time servers. To set the PC clock right: Windows Settings > Time & language > Date & time > Sync now.", "Tip");
 
@@ -367,7 +367,7 @@ P("PC 1 has the instruments; PC 2 should show the same channels. Both PCs need S
 STEPS([
   "On **PC 1**: Data server > **Send - GCF over UDP** (tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**) or **Send - SeedLink over TCP**.",
   "Same tab: click **Find SeismoVerse PCs**. The list shows every SeismoVerse PC on the network with its **address**, **computer name**, whether it receives, and its stations. Select PC 2 and click **Send to this PC**. A PC on another network (VPN, another router) is not found this way: type its address in **Send to a computer**.",
-  "If PC 2 does not receive yet, **PC 2 asks its user** \"... wants to send all its data to this PC. Receive it?\" - click **Yes** on PC 2 (or select **Receive GCF** / **Receive SeedLink** in its Sources panel and click **Listen**).",
+  "If PC 2 does not receive yet, **PC 2 asks its user** \"... wants to send all its data to this PC. Receive it?\" - click **Yes** on PC 2 (or select **Receive GCF** / **Receive SeedLink** in its Sources panel and click **Start**).",
   "Within seconds PC 2's Sources panel shows PC 1 under **Receive GCF :1567** (or **Receive SeedLink :18000**) with a green **Listening**, and its status bar **Receive GCF :1567 - 1 computer**.",
 ]);
 IMG("08_data_server_seedlink_send.png", "Data server, SeedLink tab: Send to a computer, and the computers this PC sends to.", 470);
@@ -435,7 +435,8 @@ BULLETS([
   "A window opens only when a newer version exists. Without internet nothing happens.",
 ]);
 H2("Check now");
-P("**Help > Check for updates...** looks at once and tells you the result: either that you have the newest version, or the update window below.");
+P("**Help > Check for updates...** looks at once and tells you the result: either that you have the newest version (its **What's new** button shows what changed in it), or the update window below.");
+P("**Help > What's new** shows what changed in the version you have, and in the earlier versions below it.");
 IMG("10_update.png", "An update is available (example).", 460);
 H2("Install an update");
 STEPS([
