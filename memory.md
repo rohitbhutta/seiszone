@@ -52,7 +52,24 @@ port 80 (status, data streams, StationXML ~0.9 MB — about a minute over the sl
 Tests must never contact these or listen on 58772, 18000 or 18010 (the real Gecko connects to
 58772; the old service holds 18010; SeisZone's own server runs on 18000).
 
-## Status (2026-11-22, version 1.7.0 installed 19:48)
+## Status (2026-12-16 - current version 2.7.3, published)
+
+* **2026-12-16 - 2.7.3 PUBLISHED; available on any computer.**
+  * Source + manuals: the public repo **rohitbhutta/seiszone** `main` is now at 2.7.3 (tag **v2.7.3**) -
+    the full app source, the user manual (`docs/manual/SeismoVerse_User_Manual.docx` + `.pdf`) and
+    `docs/user_guide.md`. On another PC: `git pull origin main`, or `git fetch --tags && git checkout v2.7.3`.
+  * Ready-to-run installer: release **v2.7.3** of **rohitbhutta/seismoverse-releases** (now "latest"):
+    `SeismoVerseSetup.exe` 69.0 MB, SHA-256 `e99f9126c18af919c47a91671d666fa3557b5c4c36f6bff74d9532583273b2fe`,
+    signed. Install it directly
+    (`https://github.com/rohitbhutta/seismoverse-releases/releases/latest/download/SeismoVerseSetup.exe`),
+    or on a PC already running an older version use **Help > Check for updates** (it verifies the signature and
+    SHA-256, then updates in place; instruments, settings and recordings are kept).
+  * 2.7.3 is the 2.6.0 seven-point work plus the 2.7.1-2.7.3 fixes (two-PC links both ways, SeedLink "Send to a
+    computer", custom recording rate, the Sources Listening/Stop lights, Remove a client another PC added, every
+    window fits every screen, station descriptions over GCF and SeedLink). 454 tests pass. To publish a newer
+    version later: raise the version, `python installer/build.py`, then `python installer/publish.py
+    --notes-file notes.md` (dry run first). The signing key stays in
+    `%USERPROFILE%\.seismoverse-release\signing.key` - never commit or print it.
 
 * **2026-11-23 14:40 - 2.2.0 published** (merged #6 a6903b5; release v2.2.0 of
   rohitbhutta/seismoverse-releases, signed; checked end to end with the real GitHub). 2.2.0
