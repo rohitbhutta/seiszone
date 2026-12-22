@@ -1133,10 +1133,25 @@ def test_about_shows_the_name_and_version_only(window, qapp):
     assert f"version {VERSION}" in text and "SeismoVerse" in text
     assert "Live seismic data acquisition, viewing and recording" in text
     everything = " ".join(w.text() for w in about.findChildren(QLabel))
-    for gone in ("Author", "Supported", "Arnab", "Rohit", "Open standards", "Folders",
+    for gone in ("Author", "Supported", "Arnab", "Rohit", "Owner", "Open standards", "Folders",
                  "Settings and state", "StationXML", "Guralp", "Kelunji"):
         assert gone not in everything, gone
     assert not [b for b in about.findChildren(QPushButton) if b.text() == "Open"]
+    about.reject()
+
+
+def test_about_in_the_arnab_edition_shows_the_owner(window, monkeypatch):
+    """2.7.5: the Arnab edition names its owner in About (and nothing else changes)."""
+    from seiszone import edition
+    monkeypatch.setattr(edition, "current", lambda: edition.EDITIONS["arnab"])
+    window.open_about()
+    about = window.dialogs["about"]
+    text = about.title.text()
+    assert "Owner: Arnab Kole" in text and f"version {VERSION}" in text
+    assert "Live seismic data acquisition, viewing and recording" in text
+    everything = " ".join(w.text() for w in about.findChildren(QLabel))
+    for gone in ("Author", "Supported", "Rohit"):
+        assert gone not in everything, gone
     about.reject()
 
 

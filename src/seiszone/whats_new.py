@@ -12,6 +12,18 @@ from . import APP_NAME, VERSION
 
 # (version, what is new in it); newest first
 ENTRIES = (
+    ("2.7.5", """\
+Everything since 2.7.3 (2.7.4 was not published on its own):
+
+- **Sources panel**: the **Listen** button is now called **Start** (**Start / Stop / Remove**), and so is the
+  item in the right-click menu. **Start** receives again on a stopped source or port.
+- **Help > What's new** shows what changed in this version, and in the earlier ones below it.
+- **Help > Check for updates...** shows what is new in an update before you install it. When you already have
+  the newest version, its **What's new** button shows what changed in it.
+- **About** shows the owner of this copy of SeismoVerse, when it has one.
+- Updates: every copy keeps getting its own installer from the same release; **Help > Check for updates...**
+  works as before.
+"""),
     ("2.7.4", """\
 - **Sources panel**: the **Listen** button is now called **Start** (**Start / Stop / Remove**), and so is the
   item in the right-click menu. **Start** receives again on a stopped source or port.
@@ -55,8 +67,11 @@ Everything since 2.3.0:
 """),
 )
 
-UPDATE_HINT = ("**To update:** Help > Check for updates... > Download and install (or run SeismoVerseSetup.exe "
-               "below). Your instruments, settings and recordings are kept.")
+# no installer named: the release lists every edition's installer (2.7.5), and the one to run is the
+# one installed before
+UPDATE_HINT = ("**To update:** Help > Check for updates... > Download and install (or download and run the "
+               "installer below with the same name as the one you installed before). Your instruments, "
+               "settings and recordings are kept.")
 
 
 def _key(version):

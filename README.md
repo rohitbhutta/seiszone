@@ -181,6 +181,13 @@ again) - only when `SeismoVerseSetup.exe.sig` is a valid Ed25519 signature of th
 SHA-256 by a key in `TRUSTED_KEYS` and the installer has that SHA-256. So even someone who got
 into the GitHub account could not make SeismoVerse install anything.
 
+**Editions** (2.7.5, `src/seiszone/edition.py`): the same program is built once per edition. An
+edition may name the owner of the copy (About shows it) and has its own installer in every
+release (`SeismoVerseSetup.exe` for the main edition, `SeismoVerseSetup-Arnab.exe` ...), with its
+own checksum and signature; the signature of an edition other than main also names the edition.
+Each copy downloads only its own edition's installer, so an update never changes the edition.
+`installer/build.py` builds every edition and `installer/publish.py` publishes them in one release.
+
 **The signing key** is `%USERPROFILE%\.seismoverse-release\signing.key` on the build PC - never
 in this repository, never on GitHub. **Keep a copy offline** (a USB stick in a safe place): if it
 is lost, installed SeismoVerse versions will not accept updates signed with a new key (they then

@@ -10,6 +10,7 @@ ui.app sets `tray_available` and `quit_callback`; without them (tests) closing t
 closes it.
 """
 
+import html
 import logging
 import os
 import sys
@@ -20,7 +21,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDockWidget, QGridLayout, QLabel, QMainWindow,
                                QMessageBox, QToolBar, QVBoxLayout)
 
-from .. import APP_NAME, VERSION, paths
+from .. import APP_NAME, VERSION, edition, paths
 from ..core import utc_clock
 from . import theme
 from .channels_panel import ChannelsPanel
@@ -84,7 +85,8 @@ def user_guide_path():
 
 
 class AboutDialog(QDialog):
-    """The program's name, version and one line about it (nothing else)."""
+    """The program's name, version and one line about it; in an edition with an owner (2.7.5,
+    seiszone/edition.py) also "Owner: <name>"."""
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -94,9 +96,11 @@ class AboutDialog(QDialog):
         lay = QVBoxLayout(self)
         head = QLabel()
         head.setPixmap(theme.app_icon().pixmap(56, 56))
+        owner = edition.current().owner
         title = QLabel(f"<span style='font-size:16pt; font-weight:600'>{APP_NAME}</span>"
                        f"&nbsp;&nbsp;<span style='color:{c['muted']}'>version {VERSION}</span><br>"
-                       "Live seismic data acquisition, viewing and recording")
+                       "Live seismic data acquisition, viewing and recording"
+                       + (f"<br>Owner: {html.escape(owner)}" if owner else ""))
         title.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.title = title
         top = QGridLayout()

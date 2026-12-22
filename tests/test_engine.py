@@ -433,6 +433,15 @@ def test_cli_output_file(remote, tmp_path, capsys, quiet_log):
                    for h in logging.getLogger("seiszone").handlers)
 
 
+def test_cli_version_names_the_edition(monkeypatch, capsys, quiet_log):
+    """2.7.5: the build checks each built program's answer, so another edition says which it is."""
+    from seiszone import edition
+    from seiszone.__main__ import main
+    monkeypatch.setattr(edition, "current", lambda: edition.EDITIONS["arnab"])
+    assert main(["--version"]) == 0
+    assert capsys.readouterr().out.strip() == f"SeismoVerse {VERSION} (edition arnab)"
+
+
 def test_cli_output_into_a_folder_that_does_not_exist_yet(tmp_path, capsys):
     """The windowed exe showed an "Unhandled exception" box when --output named a new folder."""
     out = str(tmp_path / "new" / "folder" / "version.txt")

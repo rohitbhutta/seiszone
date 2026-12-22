@@ -114,3 +114,120 @@ def test_built_only_with_qt_612():
     with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as fh:
         reqs = [line.strip() for line in fh if line.strip().lower().startswith("pyside6")]
     assert reqs == ["PySide6>=6.12,<6.13"]
+
+
+# --------------------------------------------------------------------------------------------
+# 2.7.5: one build makes every edition's installer (seiszone/edition.py)
+# --------------------------------------------------------------------------------------------
+
+def editions():
+    from seiszone import edition
+    return edition.EDITIONS["main"], edition.EDITIONS["arnab"]
+
+
+def test_build_names_each_editions_installer():
+    build = load_build()
+    main, arnab = editions()
+    assert build.setup_path(main) == os.path.join(ROOT, "build", "dist", "SeismoVerseSetup.exe")
+    assert build.setup_path(arnab) == os.path.join(ROOT, "build", "dist", "SeismoVerseSetup-Arnab.exe")
+    assert build.version_check_path(main).endswith("version_check_main.txt")
+    assert build.version_check_path(arnab).endswith("version_check_arnab.txt")
+
+
+def test_installer_file_name_comes_from_the_build():
+    text = script()
+    assert '#ifndef SetupName\n  #define SetupName "SeismoVerseSetup"\n#endif' in text
+    assert re.findall(r"^OutputBaseFilename=(.*)$", section("Setup"), re.M) == ["{#SetupName}"]
+
+
+def test_build_checks_each_programs_answer():
+    """The second PyInstaller run must not bundle the edition of the first: each built program
+    has to name its own edition when asked for its version."""
+    import pytest
+    from seiszone import VERSION
+    build = load_build()
+    main, arnab = editions()
+    build.check_answer(main, f"SeismoVerse {VERSION}\nexit code 0\n")
+    build.check_answer(arnab, f"SeismoVerse {VERSION} (edition arnab)\nexit code 0\n")
+    for e, answer in ((arnab, f"SeismoVerse {VERSION}\nexit code 0\n"),
+                      (main, f"SeismoVerse {VERSION} (edition arnab)\nexit code 0\n"),
+                      (main, "SeismoVerse 0.0.1\nexit code 0\n"), (main, "")):
+        with pytest.raises(build.BuildError, match="answered"):
+            build.check_answer(e, answer)
+
+
+def test_build_writes_and_removes_the_edition_module(tmp_path, monkeypatch):
+    """The edition module exists only while its edition is built - also when the build fails."""
+    import pytest
+    build = load_build()
+    main, arnab = editions()
+    mod = tmp_path / "_build_edition.py"
+    monkeypatch.setattr(build, "EDITION_MODULE", str(mod))
+    seen = []
+
+    def stops(clean, e):
+        seen.append(mod.read_text(encoding="ascii"))
+        raise build.BuildError("stopped")
+
+    monkeypatch.setattr(build, "pyinstaller", stops)
+    with pytest.raises(build.BuildError, match="stopped"):
+        build.build_edition(arnab, clean=False, with_installer=True)
+    assert 'EDITION = "arnab"' in seen[0] and not mod.exists()
+    monkeypatch.setattr(build, "pyinstaller", lambda clean, e: seen.append(mod.read_text(encoding="ascii")))
+    monkeypatch.setattr(build, "installer", lambda e: build.setup_path(e))
+    assert build.build_edition(main, clean=False, with_installer=True) == build.setup_path(main)
+    assert 'EDITION = "main"' in seen[1] and not mod.exists()
+    assert build.build_edition(main, clean=False, with_installer=False) is None
+
+
+def test_build_records_each_installers_sha256(tmp_path, monkeypatch):
+    """publish.py signs an installer only when it is the one this build made: an installer
+    compiled by hand around another edition's program folder must not pass as main."""
+    import hashlib
+    from seiszone import edition
+    build = load_build()
+    main, arnab = editions()
+    for name, value in (("EDITION_MODULE", tmp_path / "_build_edition.py"), ("WORK", tmp_path),
+                        ("DIST", tmp_path)):
+        monkeypatch.setattr(build, name, str(value))
+
+    def program(clean, e):
+        with open(build.version_check_path(e), "w") as fh:
+            fh.write(f"{edition.version_line(e)}\nexit code 0\n")
+
+    def installer(e):
+        with open(build.setup_path(e), "wb") as fh:
+            fh.write(e.key.encode() * 1000)
+        return build.setup_path(e)
+
+    monkeypatch.setattr(build, "pyinstaller", program)
+    monkeypatch.setattr(build, "installer", installer)
+    build.build_edition(arnab, clean=False, with_installer=True)
+    lines = open(build.version_check_path(arnab)).read().splitlines()
+    assert lines[0] == edition.version_line(arnab)
+    assert f"installer sha256 {hashlib.sha256(b'arnab' * 1000).hexdigest()}" in lines
+
+
+def test_build_makes_every_edition_by_default(tmp_path, monkeypatch, capsys):
+    build = load_build()
+    work = tmp_path / "work"
+    (work / "kept").mkdir(parents=True)
+    real_work = os.path.join(ROOT, "build", "work")
+    monkeypatch.setattr(build, "WORK", str(work))          # --clean empties WORK: never the real one
+    built = []
+    for name in ("check_version", "check_qt"):
+        monkeypatch.setattr(build, name, lambda: None)
+    monkeypatch.setattr(build, "run", lambda cmd, **kw: None)
+    monkeypatch.setattr(build, "build_edition", lambda e, clean, with_installer: built.append(
+        (e.key, clean, with_installer)))
+    assert build.main([]) == 0 and built == [("main", False, True), ("arnab", False, True)]
+    built.clear()
+    assert build.main(["--edition", "arnab", "--no-installer"]) == 0 and built == [("arnab", False, False)]
+    built.clear()
+    had_real_work = os.path.isdir(real_work)
+    assert build.main(["--clean"]) == 0 and built == [("main", True, True), ("arnab", False, True)]
+    assert not work.exists() and os.path.isdir(real_work) == had_real_work
+    # a program folder holds one edition: --no-installer needs one
+    built.clear()
+    assert build.main(["--no-installer"]) == 2 and built == []
+    assert "--edition" in capsys.readouterr().err

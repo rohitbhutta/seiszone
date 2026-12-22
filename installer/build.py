@@ -1,9 +1,17 @@
 """One-command build of SeismoVerse (APP_NAME; SeisZone until 1.9.0): icon -> PyInstaller
-(build/dist/SeismoVerse) -> SeismoVerseSetup.exe.
+(build/dist/SeismoVerse) -> SeismoVerseSetup.exe, once for every edition (2.7.5,
+seiszone/edition.py): SeismoVerseSetup.exe (main) and SeismoVerseSetup-Arnab.exe, about 5 min.
 
-    python installer/build.py                  everything
-    python installer/build.py --no-installer   only the program folder build/dist/SeismoVerse
+    python installer/build.py                  everything (every edition)
+    python installer/build.py --edition arnab  only one edition's installer
+    python installer/build.py --edition main --no-installer
+                                               only the program folder build/dist/SeismoVerse
     python installer/build.py --clean          start from an empty PyInstaller work folder
+
+Each edition: its key is written into src/seiszone/_build_edition.py (git-ignored) so it is
+inside the program archive, the program is built and must answer --version with that edition's
+line (edition.version_line; build/work/version_check_<key>.txt, which publish.py checks), the
+installer is compiled, and the module is removed again - also when the build fails.
 
 Steps:
   0. Checks: the version files carry seiszone.VERSION, and PySide6 / Qt is 6.12.x (the last Qt
@@ -16,12 +24,13 @@ Steps:
      are only used by the tests are excluded.
   3. Inno Setup 6 (ISCC.exe) compiles installer/SeisZone.iss -> build/dist/SeismoVerseSetup.exe.
 
-Nothing outside build/ is changed except the two icon files; build/screens and older setup
-files stay where they are.
+Nothing outside build/ is changed except the two icon files (and the edition module while an
+edition is built); build/screens and older setup files stay where they are.
 """
 
 import argparse
 import glob
+import hashlib
 import os
 import shutil
 import subprocess
@@ -35,7 +44,7 @@ WORK = os.path.join(BUILD, "work")
 DIST = os.path.join(BUILD, "dist")
 
 sys.path.insert(0, SRC)
-from seiszone import APP_NAME, VERSION  # noqa: E402
+from seiszone import APP_NAME, VERSION, edition  # noqa: E402
 
 APP_DIR = os.path.join(DIST, APP_NAME)
 EXE = os.path.join(APP_DIR, f"{APP_NAME}.exe")
@@ -43,7 +52,17 @@ ISS = os.path.join(ROOT, "installer", "SeisZone.iss")     # (file name kept from
 VERSION_FILE = os.path.join(ROOT, "installer", "version_info.txt")
 LAUNCHER = os.path.join(ROOT, "installer", "seiszone_launcher.py")
 ICON = os.path.join(ROOT, "assets", "seiszone.ico")
-SETUP = os.path.join(DIST, f"{APP_NAME}Setup.exe")
+EDITION_MODULE = os.path.join(SRC, "seiszone", edition.BUILD_MODULE + ".py")
+
+
+def setup_path(e):
+    """build/dist/SeismoVerseSetup.exe, build/dist/SeismoVerseSetup-Arnab.exe ..."""
+    return os.path.join(DIST, edition.setup_asset(e))
+
+
+def version_check_path(e):
+    """The built program's answer to --version (publish.py checks it too)."""
+    return os.path.join(WORK, f"version_check_{e.key}.txt")
 
 EXCLUDES = ("obspy", "matplotlib", "tkinter", "PyQt5", "PyQt6", "PySide2", "IPython", "pytest",
             "pyqtgraph.examples")
@@ -114,7 +133,51 @@ def pyqtgraph_templates():
     return sorted(mods)
 
 
-def pyinstaller(clean):
+def write_edition_module(e):
+    with open(EDITION_MODULE, "w", encoding="ascii", newline="\n") as fh:
+        fh.write(f'"""Written by installer/build.py for the build of one edition; removed after it."""\n'
+                 f'EDITION = "{e.key}"\n')
+
+
+def remove_edition_module():
+    if os.path.exists(EDITION_MODULE):
+        os.remove(EDITION_MODULE)
+
+
+def check_answer(e, answer):
+    """BuildError unless the built program's --version answer is this edition's line."""
+    lines = answer.strip().splitlines()
+    if not lines or lines[0].strip() != edition.version_line(e):
+        raise BuildError(f"{EXE} --version answered {answer!r}, not {edition.version_line(e)!r}")
+
+
+def build_edition(e, clean, with_installer):
+    """Program (and installer) of one edition; the installer's path, or None without one. The
+    installer's SHA-256 is added to the edition's version check: publish.py signs only the
+    installer this build made (not one compiled by hand around another edition's program)."""
+    write_edition_module(e)
+    try:
+        pyinstaller(clean, e)
+        print(f"program folder ({e.key} edition): {APP_DIR}")
+        if not with_installer:
+            return None
+        setup = installer(e)
+        with open(version_check_path(e), "a", encoding="ascii") as fh:
+            fh.write(f"installer sha256 {sha256_of(setup)}\n")
+        return setup
+    finally:
+        remove_edition_module()
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def pyinstaller(clean, e):
     try:
         import PyInstaller  # noqa: F401
     except ImportError:
@@ -138,12 +201,12 @@ def pyinstaller(clean):
         raise BuildError(f"PyInstaller finished but {EXE} is missing")
     # the exe must at least start and run its command line (catches a missing hidden import);
     # it has no console, so the answer comes back through --output
-    out = os.path.join(WORK, "version_check.txt")
+    out = version_check_path(e)
+    if os.path.exists(out):
+        os.remove(out)              # an answer from an earlier build never counts
     run([EXE, "--version", "--output", out], timeout=120)
     with open(out, encoding="utf-8") as fh:
-        answer = fh.read()
-    if f"{APP_NAME} {VERSION}" not in answer:
-        raise BuildError(f"{EXE} --version answered {answer!r}")
+        check_answer(e, fh.read())
 
 
 def find_iscc():
@@ -161,20 +224,28 @@ def find_iscc():
                      "set ISCC=<path to ISCC.exe>, or use --no-installer")
 
 
-def installer():
+def installer(e):
     started = time.time()
-    run([find_iscc(), "/Q", f"/DAppVer={VERSION}", ISS])
-    if not os.path.isfile(SETUP) or os.path.getmtime(SETUP) < started - 2:
-        raise BuildError(f"Inno Setup finished but {SETUP} was not written")
-    return SETUP
+    setup = setup_path(e)
+    run([find_iscc(), "/Q", f"/DAppVer={VERSION}", f"/DSetupName={os.path.splitext(edition.setup_asset(e))[0]}", ISS])
+    if not os.path.isfile(setup) or os.path.getmtime(setup) < started - 2:
+        raise BuildError(f"Inno Setup finished but {setup} was not written")
+    return setup
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--no-installer", action="store_true", help=f"build only build/dist/{APP_NAME}")
+    p.add_argument("--edition", choices=["all"] + list(edition.EDITIONS), default="all",
+                   help="build every edition (default) or only this one")
+    p.add_argument("--no-installer", action="store_true",
+                   help=f"build only build/dist/{APP_NAME} (of one --edition)")
     p.add_argument("--clean", action="store_true",
                    help="empty the PyInstaller work folder and cache before building")
     args = p.parse_args(argv)
+    if args.no_installer and args.edition == "all":
+        print("--no-installer builds one program folder: choose its --edition (main, arnab, ...)", file=sys.stderr)
+        return 2
+    chosen = list(edition.EDITIONS.values()) if args.edition == "all" else [edition.EDITIONS[args.edition]]
     t0 = time.time()
     try:
         check_version()
@@ -182,11 +253,10 @@ def main(argv=None):
         run([sys.executable, os.path.join(ROOT, "tools", "make_icon.py")])
         if args.clean and os.path.isdir(WORK):
             shutil.rmtree(WORK)
-        pyinstaller(args.clean)
-        print(f"program folder: {APP_DIR}")
-        if not args.no_installer:
-            setup = installer()
-            print(f"installer: {setup} ({os.path.getsize(setup) / 1e6:.1f} MB)")
+        for i, e in enumerate(chosen):
+            setup = build_edition(e, clean=args.clean and i == 0, with_installer=not args.no_installer)
+            if setup:
+                print(f"installer ({e.key} edition): {setup} ({os.path.getsize(setup) / 1e6:.1f} MB)")
     except (BuildError, subprocess.TimeoutExpired, OSError) as e:
         print(f"BUILD FAILED: {e}", file=sys.stderr)
         return 1

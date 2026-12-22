@@ -6,7 +6,7 @@ the name "seiszone".
 """
 
 APP_NAME = "SeismoVerse"
-VERSION = "2.7.4"
+VERSION = "2.7.5"
 ORGANIZATION = "SeismoVerse"
 # The per-user folders: %APPDATA%\SeismoVerse, %LOCALAPPDATA%\SeismoVerse, Documents\SeismoVerse.
 # A PC that ran SeisZone 1.9.0 or older keeps its folders of the old name (LEGACY_DATA_FOLDER)

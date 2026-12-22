@@ -29,7 +29,7 @@ import tempfile
 import threading
 import time
 
-from .. import APP_NAME, VERSION, logsetup, paths, single_instance
+from .. import APP_NAME, VERSION, edition, logsetup, paths, single_instance
 from .. import config as cfg_mod
 from . import mseed, utc_clock
 
@@ -95,7 +95,7 @@ def _uses_user_files(args):
 
 def _run(args):
     if args.version:
-        emit(f"{APP_NAME} {VERSION}")
+        emit(edition.version_line(edition.current()))
         return 0
     if args.engine and args.config and not os.path.isfile(args.config):   # a typo: no silent defaults
         emit(f"Error: config file not found: {args.config}")

@@ -13,20 +13,28 @@ published - Help > What's new shows it in the program, and it becomes the releas
 the update window of every older SeismoVerse shows when it offers this version. Without an entry
 nothing is published (also not with --notes / --notes-file).
 
+Editions (2.7.5, seiszone/edition.py): one release carries every edition's installer -
+SeismoVerseSetup.exe (main) and SeismoVerseSetup-Arnab.exe - each with its checksum and signature,
+so every copy updates to its own edition. build.py builds them all; nothing is published unless
+every edition's installer is this version's build.
+
 What it does:
-  1. checks that build/dist/SeismoVerseSetup.exe is the build of this version (the build's own
-     "--version" answer in build/work/version_check.txt, and the installer newer than it);
-  2. writes SeismoVerseSetup.exe.sha256 next to it (the SHA-256 SeismoVerse checks before it
-     installs anything) and SeismoVerseSetup.exe.sig: the Ed25519 signature of the version and
-     that SHA-256 with the publisher's secret key (KEY_FILE, default
+  1. checks for every edition that build/dist/SeismoVerseSetup<suffix>.exe is the build of this
+     version and edition (the first line of the build's own "--version" answer in
+     build/work/version_check_<edition>.txt) and the very installer that build made (the SHA-256
+     build.py added to that file - an installer compiled by hand is never signed);
+  2. writes <installer>.sha256 next to each (the SHA-256 SeismoVerse checks before it
+     installs anything) and <installer>.sig: the Ed25519 signature of the version, that SHA-256
+     (and the edition, other than main) with the publisher's secret key (KEY_FILE, default
      %USERPROFILE%\.seismoverse-release\signing.key - never in the repository, never on
      GitHub; keep a copy offline: without it no update can be published that SeismoVerse
      accepts). Its public key must be in core/updater.py TRUSTED_KEYS.
      python installer/publish.py --new-key  makes a key once (never overwrites one);
   3. with the GitHub command line tool (gh, signed in on this PC): makes sure the repository
      exists and that release v<version> does not exist yet (each version is published once;
-     raise the version for the next update), then creates release v<version> with the installer,
-     the checksum file and the notes. It becomes "latest", which is what SeismoVerse asks for.
+     raise the version for the next update), then creates release v<version> with every
+     edition's installer, checksum file and signature, and the notes. It becomes "latest", which is
+     what SeismoVerse asks for; the download link of each edition's newest installer is printed.
 
 Nothing is published with --dry-run. The release can be edited or deleted on GitHub afterwards.
 """
@@ -42,18 +50,22 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
-from seiszone import APP_NAME, VERSION, whats_new  # noqa: E402
+from seiszone import APP_NAME, VERSION, edition, whats_new  # noqa: E402
 from seiszone.core import ed25519  # noqa: E402
-from seiszone.core.updater import (RELEASES_REPO, SETUP_ASSET, SHA_ASSET, SIG_ASSET, TRUSTED_KEYS,  # noqa: E402
-                                   signature_ok, signed_message)
+from seiszone.core.updater import (RELEASES_REPO, TRUSTED_KEYS, asset_names, signature_ok,  # noqa: E402
+                                   signed_message)
 
 DIST = os.path.join(ROOT, "build", "dist")
-SETUP = os.path.join(DIST, SETUP_ASSET)
-SHA_FILE = os.path.join(DIST, SHA_ASSET)
-SIG_FILE = os.path.join(DIST, SIG_ASSET)
-VERSION_CHECK = os.path.join(ROOT, "build", "work", "version_check.txt")
+WORK = os.path.join(ROOT, "build", "work")
 KEY_FILE = os.environ.get("SEISMOVERSE_SIGNING_KEY") or os.path.join(
     os.path.expanduser("~"), ".seismoverse-release", "signing.key")
+
+
+def files(e):
+    """(installer, checksum file, signature file, the build's version check) of an edition:
+    build/dist/SeismoVerseSetup-Arnab.exe(.sha256, .sig), build/work/version_check_arnab.txt."""
+    setup, sha, sig = (os.path.join(DIST, n) for n in asset_names(e))
+    return setup, sha, sig, os.path.join(WORK, f"version_check_{e.key}.txt")
 
 
 class PublishError(Exception):
@@ -68,29 +80,41 @@ def sha256_of(path):
     return h.hexdigest()
 
 
-def write_sha_file(setup=None, out=None):
-    """The checksum file in the usual "<hex>  <name>" form; returns the hex digest."""
-    setup, out = setup or SETUP, out or SHA_FILE
+def write_sha_file(e):
+    """The edition's checksum file in the usual "<hex>  <name>" form; returns the hex digest."""
+    setup, out, _, _ = files(e)
     digest = sha256_of(setup)
     with open(out, "w", encoding="ascii", newline="\n") as fh:
         fh.write(f"{digest}  {os.path.basename(setup)}\n")
     return digest
 
 
-def check_build(setup=None, version_check=None, version=None):
-    """PublishError unless the installer exists and is the build of this version."""
-    setup, version_check, version = setup or SETUP, version_check or VERSION_CHECK, version or VERSION
+def check_build(e, version=None):
+    """PublishError unless the edition's installer exists and is the build of this version and
+    edition (the first line of its program's --version answer, written by build.py)."""
+    setup, _, _, version_check = files(e)
+    version = version or VERSION
+    name = os.path.basename(setup)
     if not os.path.isfile(setup):
-        raise PublishError(f"{setup} is missing: run python installer/build.py first.")
+        raise PublishError(f"{name} is missing ({setup}): run python installer/build.py first "
+                           "(it builds every edition).")
     try:
         with open(version_check, encoding="utf-8") as fh:
             answer = fh.read()
     except OSError:
-        raise PublishError("The build's version check is missing: run python installer/build.py first.") from None
-    if f"{APP_NAME} {version}" not in answer:
-        raise PublishError(f"The last build is not version {version} ({answer.strip()!r}): build again first.")
-    if os.path.getmtime(setup) + 1 < os.path.getmtime(version_check):
-        raise PublishError(f"{os.path.basename(setup)} is older than the last build: build again first.")
+        raise PublishError(f"The build's version check of {name} is missing: run python installer/build.py "
+                           "first.") from None
+    lines = answer.strip().splitlines()
+    if not lines or lines[0].strip() != edition.version_line(e, version):
+        raise PublishError(f"The last build of {name} is not version {version} of the {e.key} edition "
+                           f"({answer.strip()!r}): build again first.")
+    # the installer must be the one this build made (build.py adds its SHA-256 to the check): this
+    # also refuses an older installer, an older build's installer and one compiled by hand
+    made = [ln.split()[-1].lower() for ln in lines if ln.startswith("installer sha256 ")]
+    if not made or made[-1] != sha256_of(setup):
+        raise PublishError(f"{name} is not the installer the last build made (build.py records each installer's "
+                           "SHA-256; an installer compiled by hand is never signed): run python "
+                           "installer/build.py again first.")
 
 
 def new_key(path=None):
@@ -143,11 +167,12 @@ def load_key(path=None, trusted=None):
     return secret
 
 
-def write_sig_file(digest, secret, version=None, out=None):
-    """The signature file (base64); checked here with the program's own check before upload."""
-    version, out = version or VERSION, out or SIG_FILE
-    sig = ed25519.sign(secret, signed_message(version, digest))
-    if not signature_ok(version, digest, sig, keys=[ed25519.public_key(secret).hex()]):
+def write_sig_file(digest, secret, e, version=None):
+    """The edition's signature file (base64), signed for its edition; checked here with the
+    program's own check before upload."""
+    version, out = version or VERSION, files(e)[2]
+    sig = ed25519.sign(secret, signed_message(version, digest, e.key))
+    if not signature_ok(version, digest, sig, keys=[ed25519.public_key(secret).hex()], edition_key=e.key):
         raise PublishError("The signature does not check; nothing is published.")
     with open(out, "w", encoding="ascii", newline="\n") as fh:
         fh.write(base64.b64encode(sig).decode("ascii") + "\n")
@@ -166,9 +191,11 @@ def release_notes(version=None):
     return text
 
 
-def release_command(notes_file, repo=RELEASES_REPO, version=None, setup=None, sha_file=None, sig_file=None):
-    version, setup, sha_file, sig_file = version or VERSION, setup or SETUP, sha_file or SHA_FILE, sig_file or SIG_FILE
-    return ["gh", "release", "create", f"v{version}", setup, sha_file, sig_file, "--repo", repo,
+def release_command(notes_file, repo=RELEASES_REPO, version=None):
+    """One release v<version> with every edition's installer, checksum and signature (main first)."""
+    version = version or VERSION
+    paths = [p for e in edition.EDITIONS.values() for p in files(e)[:3]]
+    return ["gh", "release", "create", f"v{version}", *paths, "--repo", repo,
             "--title", f"{APP_NAME} {version}", "--notes-file", notes_file, "--latest"]
 
 
@@ -198,10 +225,13 @@ def main(argv=None):
             return 0
         notes = release_notes()
         secret = load_key()
-        check_build()
-        digest = write_sha_file()
-        write_sig_file(digest, secret)
-        print(f"{SETUP_ASSET}: {os.path.getsize(SETUP) / 1e6:.1f} MB, SHA-256 {digest}, signed")
+        for e in edition.EDITIONS.values():        # every edition is checked before anything is signed
+            check_build(e)
+        for e in edition.EDITIONS.values():
+            digest = write_sha_file(e)
+            write_sig_file(digest, secret, e)
+            setup = files(e)[0]
+            print(f"{os.path.basename(setup)}: {os.path.getsize(setup) / 1e6:.1f} MB, SHA-256 {digest}, signed")
         notes_file = a.notes_file
         if notes_file is None:
             fd, notes_file = tempfile.mkstemp(suffix=".md", prefix="release_notes_")
@@ -225,6 +255,8 @@ def main(argv=None):
         if out.returncode:
             raise PublishError((out.stderr or out.stdout).strip())
         print(f"Published {APP_NAME} {VERSION}: {out.stdout.strip()}")
+        for e in edition.EDITIONS.values():
+            print(f"  {e.key} edition: https://github.com/{a.repo}/releases/latest/download/{edition.setup_asset(e)}")
         return 0
     except PublishError as e:
         print(f"Not published: {e}", file=sys.stderr)
