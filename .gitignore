@@ -22,3 +22,19 @@ venv/
 .claude/settings.local.json
 Thumbs.db
 desktop.ini
+
+# The edition installer/build.py is building (written for the build, removed after it)
+src/seiszone/_build_edition.py
+
+# added by project-bootstrap (bootstrap.json lists the tools installed on one PC)
+.claude/bootstrap.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets.json
+CLAUDE.local.md
+.DS_Store
+*.egg-info/
+data/private/

@@ -42,16 +42,22 @@ site-specific configuration are kept outside this public repository.
 
 ## Build and publish
 
-* **Build:** `python installer/build.py` → `build/dist/SeismoVerseSetup.exe` (PySide6/Qt 6.12, pinned — the last
+* **Build:** `python installer/build.py` → `build/dist/SeismoVerseSetup.exe` and, since 2.7.5, every other
+  edition's installer (`seiszone/edition.py`; the Arnab edition: `SeismoVerseSetup-Arnab.exe`, which shows its
+  owner in About), about 5 minutes; `--edition <key>` builds one (PySide6/Qt 6.12, pinned — the last
   Qt that runs on Windows 10; `build.py` refuses another Qt).
 * **Publish an update:** raise the version in `src/seiszone/__init__.py`, `installer/version_info.txt` and
   `installer/SeisZone.iss`, write its entry in `src/seiszone/whats_new.py`, build, then
   `python installer/publish.py` (`--dry-run` first: it prints the What's new it will publish). The
   release goes to the public, installers-only repo `rohitbhutta/seismoverse-releases`, signed; the daily update
-  check and **Help > Check for updates** pick it up.
+  check and **Help > Check for updates** pick it up. One release carries every edition's installer and each
+  copy takes its own; `publish.py` refuses unless every edition is built for this version. The newest
+  installer of an edition is always at
+  `https://github.com/rohitbhutta/seismoverse-releases/releases/latest/download/<installer name>`.
 
 ## Where things are
 
-* Architecture and module contracts: `plan.md`.
+* Rules and commands for Claude: `CLAUDE.md`. Tools to use: `docs/toolkit.md`.
+* Overview of the parts and the data flow: `docs/architecture.md`; module contracts: `plan.md`.
 * Work history: `docs/history.md`.
 * User manual and guide: `docs/manual/`, `docs/user_guide.md`.

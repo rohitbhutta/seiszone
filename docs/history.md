@@ -4,6 +4,34 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-22 - project set up with project-bootstrap (committed 2026-12-23, not pushed)
+
+* The user asked for the missing project files. New: `CLAUDE.md` (rules and commands),
+  `docs/architecture.md` (overview, data flow, threads, ports), `docs/toolkit.md` (which Claude
+  tools to use when), `.claude/settings.json` (only the test commands and `--version` run without
+  asking), `archive/` (for removed files). `.gitignore` got lines for keys, `.env` files and the
+  setup record; `memory.md` points to the new files. No program code was changed.
+* Left out: `data/` (test data are in tests/data) and project skills (build and publish are two
+  scripts).
+* Found: the `.venv` of the build PC uses a Python 3.14 in a temporary Windows folder. If Windows
+  cleans that folder, tests and builds stop until `.venv` is made again (CLAUDE.md, Set up).
+
+## 2026-12-17 - 2.7.5: editions - the Arnab edition (branch feature/arnab-edition, committed 2026-12-23, not pushed)
+
+* The user: a second edition of SeismoVerse whose About names its owner, "Owner: Arnab Kole"
+  (the name only), and that gets every update of the main program. The main About keeps no
+  names.
+* New `seiszone/edition.py` (main; arnab: owner "Arnab Kole", installer
+  `SeismoVerseSetup-Arnab.exe`). `installer/build.py` builds every edition: it writes the edition
+  into `seiszone/_build_edition.py` (git-ignored, removed after the build) and checks each built
+  program's `--version` line (`SeismoVerse 2.7.5 (edition arnab)`). `core/updater.py` takes the
+  edition's installer from the release; a non-main signature names the edition (the main
+  signature text is unchanged, so 2.7.3 copies keep updating). `installer/publish.py` signs and
+  uploads every edition into one release and refuses if one is missing. 2.7.4 was never
+  published, so 2.7.5's What's new carries its changes.
+* Waiting: the user's test of `SeismoVerseSetup-Arnab.exe`, their OK to commit/merge/push, and
+  publishing (needs the signing key, which is not on this PC).
+
 ## 2026-12-16 - 2.7.4: Start instead of Listen; Help > What's new (NOT pushed)
 
 * The user (screenshot of the Sources panel): "change the word from listen to start". The Sources

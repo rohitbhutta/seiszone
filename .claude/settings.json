@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(.venv/Scripts/python.exe -m pytest tests *)",
+      "Bash(.venv/Scripts/python.exe -m pytest tests/*)",
+      "Bash(.venv/Scripts/python.exe run_seiszone.py --version)"
+    ]
+  }
+}
