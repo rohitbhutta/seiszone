@@ -3,13 +3,16 @@
   * one row per configured source (instrument or SeedLink server SeisZone connects to): name,
     address, kind, state with a colour dot, packets, age of the last packet; child rows per
     station with the packets the hub holds for it
-  * "Gecko receiver :58772": the Kelunji Gecko recorders that connected IN to this PC
+  * "Gecko receiver :58772": the Kelunji Gecko recorders that connected IN to this PC (a Gecko
+    this PC calls is a source with a row of its own, 2.7.7)
   * "Receive GCF :1567": the other SeismoVerse PCs whose data come in over UDP, one child row each
   * "Receive SeedLink :18000": the other SeismoVerse PCs that send over TCP (2.7.0), one child row each
   * "SeedLink server :18000": the programs reading data FROM SeisZone
 
 State (2.7.0, two colours only): a green dot and "Listening" while data arrive (within LIVE_AGE
-s, or three records' time for a slow channel); a red dot otherwise - "Stopped" when the user
+s, or three records' time for a slow channel), with "- fetching ... to go" while data from before
+the connection are fetched as well (2.7.6), or with what is wrong all the same (two Geckos with
+one station name, 2.7.7); a red dot otherwise - "Stopped" when the user
 stopped it, "No data" (with the reason) when it is on but nothing comes. Start / Stop (buttons
 above the tree, and the context menu) switch the selected source or port on and off
 (engine.set_enabled / set_listening); Remove (here and in the toolbar) removes a source, or a
@@ -36,6 +39,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QHB
                                QMenu, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import ports
+from ..core.gecko import names_of
 from . import theme
 from .channels_panel import fmt_latency
 
@@ -55,11 +59,12 @@ COLUMNS = ["Name", "Address", "Kind", "State", "Packets", "Last packet"]
 LISTENING, NO_DATA, STOPPED_TEXT = "Listening", "No data", "Stopped"
 LIVE_AGE = 120.0                    # s: data newer than this (or 3 records' time) count as arriving
 RECEIVING_STATE = "receiving"       # core/links.RECEIVING
+NOTE_TIP = "Please check (names: Settings > Gecko receiver > Naming table)"
 LISTEN_TIP = "Stopped: click Start (above the list, or right-click) to receive again."
 STOP_TIP = "Stop (above the list, or right-click) stops receiving here; Start receives again."
 REMOVE_TIP = "Remove (toolbar, or right-click): its channels go, and it is told to stop sending here."
 C_NAME, C_ADDR, C_KIND, C_STATE, C_PACK, C_LAST = range(len(COLUMNS))
-KIND_TEXT = {"seedlink": "SeedLink", "gcf-udp": "GCF UDP", "gcf-tcp": "GCF TCP"}
+KIND_TEXT = {"seedlink": "SeedLink", "gcf-udp": "GCF UDP", "gcf-tcp": "GCF TCP", "gecko": "Gecko"}
 KEY_ROLE = Qt.UserRole + 1
 GECKO_KEY = ("gecko",)
 SERVER_KEY = ("server",)
@@ -76,13 +81,13 @@ PORT_NAME = {"gecko": "Gecko receiver", "gcf_in": "Receive GCF", "seedlink_in": 
              "seedlink_server": "SeedLink server"}
 
 
-def state_text(live, stopped, why=""):
-    """The State column: "Listening" (data arrive), "Stopped" (the user stopped it) or
-    "No data" with the reason."""
+def state_text(live, stopped, why="", busy=""):
+    """The State column: "Listening" (data arrive; with `busy`: what else is going on), "Stopped"
+    (the user stopped it) or "No data" with the reason."""
     if stopped:
         return STOPPED_TEXT
     if live:
-        return LISTENING
+        return f"{LISTENING} - {busy}" if busy else LISTENING
     return f"{NO_DATA} - {why}" if why else NO_DATA
 
 
@@ -119,8 +124,16 @@ def source_kind_text(src):
     return KIND_TEXT.get(src.get("kind"), src.get("kind", ""))
 
 
-def source_stations(src):
-    """[(net, sta, desc)] of a source dict (SeedLink stations or the GCF unit's station)."""
+def source_stations(src, link=None, rename=None):
+    """[(net, sta, desc)] of a source dict (SeedLink stations, or the station of the GCF unit or the
+    Gecko: the one its link receives now, else its own name after the naming table)."""
+    if src.get("kind") == "gecko":
+        g, link = src.get("gecko") or {}, link or {}
+        desc = link.get("sitename") or g.get("desc", "")
+        if link.get("station"):
+            return [(*link["station"].split(".", 1), desc)]
+        net, sta, _loc = names_of(rename, g.get("serial"), g.get("net"), g.get("sta"))
+        return [(net, sta, desc)] if sta else []
     if src.get("kind") == "seedlink":
         return [(s.get("net", ""), s.get("sta", ""), s.get("desc", "")) for s in src.get("stations") or []]
     g = src.get("gcf") or {}
@@ -431,7 +444,7 @@ class SourcesPanel(QWidget):
         enabled = src.get("enabled", True)
         mine_all = [s for s in stats.values() if s.get("source") == src["id"]]
         children = []
-        for net, sta, desc in source_stations(src):
+        for net, sta, desc in source_stations(src, st, self.config.get("gecko", "rename")):
             mine = [s for s in mine_all if s["net"] == net and s["sta"] == sta]
             last = max((s.get("last_arrival") or 0 for s in mine), default=0)
             live = enabled and _live(mine, now)
@@ -442,18 +455,22 @@ class SourcesPanel(QWidget):
                              "tip": f"{net}.{sta} {desc}".strip() + f"\n{len(mine)} channel(s) received"})
         link = st.get("state") or ("stopped" if not enabled else "waiting")
         live = enabled and link == RECEIVING_STATE and _live(mine_all, now, st.get("last_packet"))
-        why = "" if live or not enabled else (st.get("detail") or link)
+        detail = st.get("detail") or ""
+        why = "" if live or not enabled else (detail or link)
+        busy = detail.removeprefix("live - ") if detail.startswith("live - ") else st.get("note", "")  # Link.fetching()
         tip = [self._label(src), f"Kind: {source_kind_text(src)}", f"Link: {link}"]
         if st.get("detail"):
             tip.append(st["detail"])
+        if st.get("note"):
+            tip.append(f"{NOTE_TIP}: {st['note']}")
         if st.get("since"):
             tip.append(f"Connected since {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(st['since']))} UTC")
         if st.get("duplicates"):
             tip.append(f"Duplicate packets dropped: {st['duplicates']}")
         tip.append(STOP_TIP if enabled else LISTEN_TIP)
-        return {"key": ("source", src["id"]), "live": live, "stopped": not enabled, "tip": "\n".join(tip),
+        return {"key": ("source", src["id"]), "icon": "gecko" if src.get("kind") == "gecko" else None, "live": live, "stopped": not enabled, "tip": "\n".join(tip),
                 "texts": [src.get("name") or src.get("host", ""), f"{src.get('host')}:{src.get('port')}",
-                          source_kind_text(src), state_text(live, not enabled, why), str(st.get("packets", 0)),
+                          source_kind_text(src), state_text(live, not enabled, why, busy), str(st.get("packets", 0)),
                           fmt_age(st.get("last_packet"), now)],
                 "children": children}
 
@@ -469,11 +486,13 @@ class SourcesPanel(QWidget):
             live = _live(mine, now)
             children.append({"key": ("gecko-link", serial, link.get("peer", "")), "live": live,
                              "texts": [f"{serial}  {link.get('station', '')}", link.get("peer", ""),
-                                       "Kelunji Gecko", state_text(live, False, "connected, no data yet"),
+                                       "Kelunji Gecko", state_text(live, False, "connected, no data yet",
+                                                                   link.get("note", "")),
                                        str(link.get("records", 0)), fmt_age(last, now)],
                              "tip": "\n".join(x for x in (
                                  f"Gecko {serial} - {link.get('sitename', '')}".rstrip(" -"),
                                  f"Station {link.get('station', '')}", f"From {link.get('peer', '')}",
+                                 f"{NOTE_TIP}: {link['note']}" if link.get("note") else "",
                                  f"Connected {fmt_age(link.get('since'), now)}" if link.get("since") else "") if x)})
         live = (not stopped and GECKO_KEY not in self._waiting and not g.get("error") and bool(g.get("listening"))
                 and any(c["live"] for c in children))
@@ -485,7 +504,8 @@ class SourcesPanel(QWidget):
             why = "not listening"
         else:
             why = "no Gecko connected" if not links else ""
-        tip = (f"Kelunji Gecko recorders connect by themselves to this PC on TCP port {ports}.\n"
+        tip = (f"Kelunji Gecko recorders connect by themselves to this PC on TCP port {ports}. (A Gecko that waits "
+               "to be called is added with Add source.)\n"
                f"Connected now: {len(links)}\n" + (LISTEN_TIP if stopped else STOP_TIP))
         if GECKO_KEY in self._held:
             tip += ("\n\nThe old Gecko SeedLink service holds this port, so the Gecko connects to it and "
@@ -640,7 +660,7 @@ class SourcesPanel(QWidget):
             if "live" in row:
                 item.setIcon(C_STATE, self._icon(LISTENING if row["live"] else NO_DATA))
                 item.setForeground(C_STATE, QColor(theme.COLORS["ok" if row["live"] else "danger"]))
-            icon = ROW_ICONS.get(row["key"][0])
+            icon = row.get("icon") or ROW_ICONS.get(row["key"][0])
             if icon:
                 item.setIcon(C_NAME, theme.icon(icon))
             self._sync(item, row.get("children", []))

@@ -432,6 +432,7 @@ def main(argv=None):
         return 0
 
     from .. import config as cfg_mod
+    from .licence_dialog import ending_soon, ensure_activated
     from .main_window import MainWindow
     from ..core.engine import Engine  # written in parallel; imported only when the app really starts
 
@@ -441,6 +442,10 @@ def main(argv=None):
     screen_fit.install(app)        # every window opens inside the screen, whatever its size
     app.setQuitOnLastWindowClosed(False)  # the tray keeps SeismoVerse alive; Controller.quit ends it
     log.info("%s %s starting (Python %s)", APP_NAME, VERSION, sys.version.split()[0])
+    if not ensure_activated():     # before the engine: nothing is received or recorded yet
+        log.info("%s is not activated on this PC: it ends", APP_NAME)
+        release_single_instance(mutex)
+        return 0
 
     engine = Engine(config, state)
     try:
@@ -468,6 +473,9 @@ def main(argv=None):
                if config.read_only else "")
             + ("\n\nRecordings in progress and SeedLink resume positions were not restored."
                if state.load_error else "")))
+    ending = ending_soon()
+    if ending:
+        QTimer.singleShot(0, lambda: QMessageBox.warning(window if window.isVisible() else None, APP_NAME, ending))
     QTimer.singleShot(0, lambda: log.info("%s ready", APP_NAME))
     QTimer.singleShot(UPDATE_CHECK_DELAY_MS, window.check_updates_at_start)   # once a day, if switched on
     window.update_timer = QTimer(window)     # and while it keeps running (GitHub: at most once a day)

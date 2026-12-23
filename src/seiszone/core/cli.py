@@ -29,7 +29,7 @@ import tempfile
 import threading
 import time
 
-from .. import APP_NAME, VERSION, edition, logsetup, paths, single_instance
+from .. import APP_NAME, VERSION, edition, licence, logsetup, paths, single_instance
 from .. import config as cfg_mod
 from . import mseed, utc_clock
 
@@ -97,6 +97,11 @@ def _run(args):
     if args.version:
         emit(edition.version_line(edition.current()))
         return 0
+    if args.engine or args.probe or args.add:
+        why = licence.problem()
+        if why:
+            emit(f"{why} Open {APP_NAME} to activate it.")
+            return 4
     if args.engine and args.config and not os.path.isfile(args.config):   # a typo: no silent defaults
         emit(f"Error: config file not found: {args.config}")
         return 2
@@ -171,6 +176,14 @@ def add(config, text):
     if not inst.found:
         return 1
     src = inst.to_source()
+    if inst.method == "gecko":
+        from .gecko import name_holder, names_of
+        g = src["gecko"]
+        net, sta, _loc = names_of(config.get("gecko", "rename"), g["serial"], g["net"], g["sta"], g["loc"])
+        who = name_holder(config, {}, net, sta, g["serial"])
+        if who:
+            emit(f"Note: the station name {net}.{sta} is already used by {who}. Give one of them another name in "
+                 "Settings > Gecko receiver, otherwise their data are mixed in one station.")
     existing = config.find_source(src["host"], src["port"])
     if existing:
         src.update(id=existing["id"], added=existing.get("added", time.time()))

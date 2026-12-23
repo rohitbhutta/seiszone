@@ -17,11 +17,15 @@
 ; by setup or uninstall (they keep the folder name SeisZone).
 
 #ifndef AppVer
-  #define AppVer "2.7.5"
+  #define AppVer "2.7.7"
 #endif
 ; the installer's file name: build.py gives each edition's (/DSetupName=SeismoVerseSetup-Arnab, 2.7.5)
 #ifndef SetupName
   #define SetupName "SeismoVerseSetup"
+#endif
+; the copyright in the installer's properties: build.py gives each edition's (/DCopyright=..., 2.7.5)
+#ifndef Copyright
+  #define Copyright "SeismoVerse"
 #endif
 #define AppName "SeismoVerse"
 #define Exe "SeismoVerse.exe"
@@ -35,10 +39,12 @@ AppName={#AppName}
 AppVersion={#AppVer}
 AppVerName={#AppName} {#AppVer}
 AppPublisher=SeismoVerse
+AppCopyright={#Copyright}
 VersionInfoVersion={#AppVer}
 VersionInfoCompany=SeismoVerse
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} - Setup
+VersionInfoCopyright={#Copyright}
 ; an earlier SeisZone installation is updated in its own folder (Inno uses the previous folder)
 DefaultDirName={autopf}\SeismoVerse
 DefaultGroupName={#AppName}

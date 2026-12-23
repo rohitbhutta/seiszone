@@ -906,7 +906,7 @@ def test_live_first_then_the_missed_data_in_the_background(tmp_path, monkeypatch
                     hub1.add_record(rec, "test")
                 await wait_until(lambda: any(r.start >= now - 6 for _s, r in hub2.packets))
                 await wait_until(lambda: len(hub2.packets) >= len(missed) + len(live), timeout=20)
-                await wait_until(lambda: not (state.get(seedlink_client.GAPS) or {}), timeout=20)
+                await wait_until(lambda: not (state.get(seedlink_client.GAPS) or link.detail), timeout=20)
                 starts = sorted(r.start for _s, r in hub2.packets)
                 assert starts[0] >= now - 3600 - 1                           # nothing from before the gap
                 assert link.backfilled == len(missed) and link.detail == ""

@@ -9,14 +9,17 @@ user interface warns). state.json is handled the same way (State.load_error / re
 {
   "version": 2,                                  # 2: SeedLink server default 18000 (was 18010)
   "sources": [                                   # instruments / servers SeisZone connects to
-    {"id": "4f1c...", "name": "KUMARI", "kind": "seedlink" | "gcf-udp" | "gcf-tcp",
+    {"id": "4f1c...", "name": "KUMARI", "kind": "seedlink" | "gcf-udp" | "gcf-tcp" | "gecko",
      "host": "10.8.0.182", "port": 18000, "enabled": true, "added": 1762500000.0,
      "stations": [{"net": "WB", "sta": "KUM", "desc": "KUMARI", "selectors": []}],   # seedlink
      "gcf": {"net": "WB", "sta": "KUM", "desc": "KUMARI", "map": {"ACCZ0": ["0J", "HNZ"]},  # gcf-*
              "system_id": "A46D"},   # optional: the digitiser used (map = the selected streams)
+     "gecko": {"serial": "02000143", "net": "SS", "sta": "SMR03", "loc": "00", "desc": "Tank Hill",   # gecko: a
+               "skip": [["00", "HNN"]]},   # Gecko this PC calls; its own names, and the channels not wanted
      "details": {...what the instrument probe found: hostname, serial, firmware, lat, lon...}}
   ],
   "gecko":   {"enabled": true, "bind": "0.0.0.0", "ports": [58772], "rename": {}},   # Kelunji Gecko links connect IN
+              # rename {"02000143": {"net", "sta", "loc"}}: other names for a Gecko's data (both ways of connecting)
   "seedlink_server": {"enabled": true, "bind": "0.0.0.0", "port": 18000, "organization": "SeismoVerse",
                       "buffer_days": 2, "buffer_folder": ""},   # packets kept on disk; "" = ServerBuffer
   "recording": {"folder": "<Documents>\\SeisZone\\Recordings", "file_minutes": 60, "layout": "channel"},
@@ -55,7 +58,7 @@ from . import paths
 
 log = logging.getLogger("seiszone")
 
-SOURCE_KINDS = ("seedlink", "gcf-udp", "gcf-tcp")
+SOURCE_KINDS = ("seedlink", "gcf-udp", "gcf-tcp", "gecko")
 
 CONFIG_VERSION = 2
 OLD_SERVER_PORT = 18010     # the SeedLink server default of version 1 (the old service's port)
@@ -170,6 +173,8 @@ def source_label(src):
     codes = [f"{s['net']}.{s['sta']}" for s in src.get("stations", [])]
     if src.get("gcf"):
         codes.append(f"{src['gcf'].get('net')}.{src['gcf'].get('sta')}")
+    if (src.get("gecko") or {}).get("serial"):
+        codes.append(f"Gecko {src['gecko']['serial']}")
     name = src.get("name") or ", ".join(codes) or src.get("host", "?")
     extra = f" ({', '.join(codes)})" if codes and name not in codes else ""
     return f"{name}{extra} {src.get('host')}:{src.get('port')}"
@@ -201,6 +206,11 @@ def validate_source(src):
         for st in s["stations"]:
             st.setdefault("desc", "")
             st.setdefault("selectors", [])
+    elif s["kind"] == "gecko":
+        g = s.setdefault("gecko", {})
+        for key in ("serial", "net", "sta", "loc", "desc"):
+            g.setdefault(key, "")
+        g.setdefault("skip", [])
     else:
         g = s.setdefault("gcf", {})
         g.setdefault("net", "XX")
@@ -414,7 +424,7 @@ class State:
 
     def drop_source(self, source_id):
         with self.lock:
-            for name in ("seedlink_seq", "seedlink_time"):
+            for name in ("seedlink_seq", "seedlink_time", "seedlink_gaps"):
                 d = self.data.get(name, {})
                 for k in [k for k in d if k.startswith(source_id + "|")]:
                     del d[k]

@@ -27,6 +27,7 @@ import math
 import os
 import threading
 import time
+import zipfile
 
 import numpy as np
 
@@ -42,6 +43,8 @@ MAX_CHUNKS = 800                # cached hour summaries (about 70 KB each)
 MAX_FILES = 24                  # decoded recording files kept for full-resolution views
 LISTING_TTL = 20.0              # s a listing of a recording day folder is trusted
 RECENT = 2 * CHUNK              # hours this close to now may still grow: their files are checked
+SETTLED = 30.0                  # s after late data for an hour until they are surely in a file and listed
+REMAKE = 10.0                   # s: an hour late data keep coming for is read again at most this often
 
 
 # ------------------------------------------------------------------------------------------
@@ -114,6 +117,7 @@ class Summary:
     def __init__(self, slots=SLOTS):
         self.slots = slots
         self.rate = 0.0
+        self.held = None          # [[from, to], ...] saved with it (coverage.Spans; load_summaries)
         self.blocks = {}          # block number -> [lo float32, hi float32, sum float64, cnt int32]
         self.newest = -1
 
@@ -193,11 +197,11 @@ class Summary:
             idx = k * self.BLOCK + np.arange(self.BLOCK, dtype=np.int64)
             ok = (b[3] > 0) & (idx > since)
             parts["idx"].append(idx[ok])
-            parts["lo"].append(b[0][ok].astype(np.float64))
-            parts["hi"].append(b[1][ok].astype(np.float64))
+            parts["lo"].append(b[0][ok])
+            parts["hi"].append(b[1][ok])
             parts["sum"].append(b[2][ok])
             parts["cnt"].append(b[3][ok].astype(np.int64))
-        empty = {"idx": np.int64, "lo": np.float64, "hi": np.float64, "sum": np.float64, "cnt": np.int64}
+        empty = {"idx": np.int64, "lo": np.float32, "hi": np.float32, "sum": np.float64, "cnt": np.int64}
         return {k: (np.concatenate(v) if v else np.zeros(0, dtype=empty[k])) for k, v in parts.items()}
 
     def load(self, a):
@@ -209,22 +213,29 @@ class Summary:
                         np.asarray(a["cnt"], dtype=np.int64)[order])
 
 
-def save_summaries(path, summaries, rates, now=None):
-    """Write the last day of every summary to `path` (numpy .npz, written atomically)."""
-    now = time.time() if now is None else now
-    since = int((now - HISTORY_SECONDS) / BIN)
-    data, meta = {}, []
-    for i, (sid, s) in enumerate(sorted(summaries.items())):
-        a = s.arrays(since)
-        if not len(a["idx"]):
-            continue
-        meta.append({"sid": sid, "rate": rates.get(sid, 0.0), "key": f"c{i}"})
-        for k, v in a.items():
-            data[f"c{i}_{k}"] = v
-    data["meta"] = np.frombuffer(json.dumps(meta).encode("utf-8"), dtype=np.uint8)
+def oldest_bin(now=None):
+    """The last bin that is too old to be saved or loaded."""
+    return int(((time.time() if now is None else now) - HISTORY_SECONDS) / BIN)
+
+
+def save_summaries(path, channels):
+    """Write (sid, rate, Summary.arrays(), held) of every channel to `path` (numpy .npz, written
+    atomically; channel by channel, so an iterator needs the memory of one). held: the times it was
+    made from, exactly - in the same file, so that after a crash no time counts as held that cannot
+    be shown."""
+    meta, tmp = [], f"{path}.tmp"             # (always the same name: one left by a power cut is replaced)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp.npz"
-    np.savez_compressed(tmp, **data)
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        def put(name, array):
+            with z.open(f"{name}.npy", "w", force_zip64=True) as f:
+                np.lib.format.write_array(f, array, allow_pickle=False)
+        for i, (sid, rate, a, held) in enumerate(channels):
+            if not len(a["idx"]):
+                continue
+            meta.append({"sid": sid, "rate": rate, "key": f"c{i}", "held": held})
+            for k, v in a.items():
+                put(f"c{i}_{k}", v)
+        put("meta", np.frombuffer(json.dumps(meta).encode("utf-8"), dtype=np.uint8))
     os.replace(tmp, path)
     return len(meta)
 
@@ -232,8 +243,7 @@ def save_summaries(path, summaries, rates, now=None):
 def load_summaries(path, now=None):
     """{sid: (rate, Summary)} from a file save_summaries wrote ({} when there is none / it is
     damaged); bins older than a day are left out."""
-    now = time.time() if now is None else now
-    since = int((now - HISTORY_SECONDS) / BIN)
+    since = oldest_bin(now)
     try:
         with np.load(path) as z:
             meta = json.loads(bytes(z["meta"]).decode("utf-8"))
@@ -243,6 +253,7 @@ def load_summaries(path, now=None):
                 ok = a["idx"] > since
                 s = Summary()
                 s.load({k: v[ok] for k, v in a.items()})
+                s.held = m.get("held")           # (None: written by a version before 2.7.6)
                 out[m["sid"]] = (float(m.get("rate") or 0.0), s)
             return out
     except FileNotFoundError:
@@ -264,15 +275,18 @@ class RecordedData:
 
     chunk(sid, hour, spec) -> (result, pending): the per-second summary of the recorded data of
         that UTC hour, filtered with spec; result {"lo", "hi", "sum", "cnt"} (arrays of CHUNK)
-        or None (nothing recorded); pending True while it is still being read.
+        or None (nothing recorded); pending True while it is still being read. An older hour is
+        read once - and again when data for it came later (late_fn(sid, hour): when, or None -
+        hub.late_arrival), e.g. the hours before an instrument was connected.
     segments(sid, t0, t1) -> (segments, pending): full-resolution [(start, rate, float array)].
     """
 
-    def __init__(self, folders_fn):
+    def __init__(self, folders_fn, late_fn=None):
         self.folders_fn = folders_fn
+        self.late_fn = late_fn or (lambda sid, hour: None)
         self.lock = threading.Lock()
         self.generation = 0                         # finished jobs (viewers look again when it moves)
-        self._chunks = collections.OrderedDict()    # (sid, hour, spec key) -> (signature, result)
+        self._chunks = collections.OrderedDict()    # (sid, hour, spec key) -> (signature, result, made at)
         self._files = collections.OrderedDict()     # path -> (signature, [(start, rate, int array)])
         self._listing = {}                          # (folder, station, day) -> (read at, [(t, path)])
         self._jobs = []                             # heap of (priority, n, key, job)
@@ -285,10 +299,16 @@ class RecordedData:
     # --- public ----------------------------------------------------------------------
     def chunk(self, sid, hour, spec=None):
         key = (sid, int(hour), spec_key(spec))
-        sig = self._signature(sid, hour - dsp.pre_roll(spec, 1.0) - 1, hour + CHUNK, recent=hour > time.time() - RECENT)
+        now = time.time()
+        recent = hour > now - RECENT
+        sig = self._signature(sid, hour - dsp.pre_roll(spec, 1.0) - 1, hour + CHUNK, recent=recent)
+        late = None if recent else self.late_fn(sid, int(hour))
         with self.lock:
             hit = self._chunks.get(key)
-            if hit is not None and (sig is None or hit[0] == sig):
+            # an older hour is good when it was read as an older hour (signature None) and nothing
+            # has come for it since
+            if hit is not None and (hit[0] == sig and (late is None or hit[2] > late + SETTLED)
+                                    or not recent and now - hit[2] < REMAKE):
                 self._chunks.move_to_end(key)
                 return hit[1], False
         if sig == ():                                # no files at all for that hour
@@ -316,8 +336,7 @@ class RecordedData:
                 piece = _clip(start, rate, y, t0, t1) if s == sid else None
                 if piece is not None:
                     out.append(piece)
-        out.sort(key=lambda s: s[0])
-        return _join(_dedupe(out)), pending        # pieces of neighbouring files joined
+        return merged(out), pending                # pieces of neighbouring files joined
 
     def stop(self):
         self._stop = True
@@ -437,6 +456,7 @@ class RecordedData:
     def _do_chunk(self, key, sid, hour, spec):
         pre = dsp.pre_roll(spec, 1.0) if spec else 0.0
         t_lo, t_hi = hour - pre - 1, hour + CHUNK
+        made = time.time()
         sig = self._signature(sid, t_lo, t_hi, recent=True)
         pieces = []
         for _t, path in self._files_for(sid, t_lo, t_hi):
@@ -468,7 +488,7 @@ class RecordedData:
             if ct.any():
                 result = {"lo": lo.astype(np.float32), "hi": hi.astype(np.float32), "sum": sm, "cnt": ct}
         with self.lock:
-            self._chunks[key] = (sig if hour > time.time() - RECENT else None, result)
+            self._chunks[key] = (sig if hour > time.time() - RECENT else None, result, made)
             self._chunks.move_to_end(key)
             while len(self._chunks) > MAX_CHUNKS:
                 self._chunks.popitem(last=False)
@@ -505,6 +525,11 @@ def _join(pieces):
                 continue                              # wholly inside what is held (a duplicate)
         out.append((start, rate, [y], len(y)))
     return [(s, r, np.concatenate(parts) if len(parts) > 1 else parts[0]) for s, r, parts, _n in out]
+
+
+def merged(segments):
+    """[(start, rate, samples)] in order, no sample twice, pieces that touch joined."""
+    return _join(_dedupe(sorted(segments, key=lambda s: s[0])))
 
 
 def _dedupe(segs):

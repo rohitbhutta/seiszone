@@ -24,7 +24,24 @@ site-specific configuration are kept outside this public repository.
 * The release signing key stays in `%USERPROFILE%\.seismoverse-release\signing.key` — never commit, upload or
   print it; keep an offline copy (without it no update can be published that SeismoVerse will accept).
 
-## Current status — version 2.7.3 (published)
+* **The copyright is not registered.** The program, installer and manual say "Copyright © 2026 <owner>. All rights
+  reserved." and name the Copyright Act; no text may say or suggest that it is registered until it is.
+
+## Current status — version 2.7.3 (published), 2.7.7 (built, not published)
+
+* **2026-12-23 — 2.7.7: Geckos in Add source.** A Kelunji Gecko is added with its IP address and port 58772 (its
+  USR-W610 as TCP Server), any number of them on the same port; station names that are used twice are reported.
+  Geckos that call this PC work as before. Not published. **Not yet tried with a real Gecko**: test
+  one first (does it answer when it is called?), before other USR-W610 are changed to TCP Server.
+* **2026-12-23 — 2.7.6: data from before the connection.** After connecting an instrument its last day is fetched,
+  the newest minutes first: from its SeedLink server, and for Güralp units (SeedLink or GCF) also from the memory
+  card over the unit's web page (port 80). Not published. **Not yet tried with a real instrument.**
+  First thing to look at there: the Log panel, which says where the earlier data come from or why there are none.
+* **2026-12-23 — 2.7.5 (went into 2.7.6), not published.** New: the Arnab edition (own installer, owner, emails
+  and copyright in About, activation file per PC), Start instead of Listen, Help > What's new, Help > Open-source
+  licences. User manuals for both editions: `docs/manual/`. The user tested activation on a second PC.
+  Waiting: the public key of the second Keygen server, then publish when the user asks. 2.7.5 to 2.7.7 are on
+  GitHub in the branch `feature/arnab-edition` (2026-12-23), not merged into `main`.
 
 * **2026-12-16 — 2.7.3 PUBLISHED; available on any computer.**
   * Source + manuals: this repository's `main` is at 2.7.3 (tag **v2.7.3**) — the full app source, the user manual
@@ -44,8 +61,11 @@ site-specific configuration are kept outside this public repository.
 
 * **Build:** `python installer/build.py` → `build/dist/SeismoVerseSetup.exe` and, since 2.7.5, every other
   edition's installer (`seiszone/edition.py`; the Arnab edition: `SeismoVerseSetup-Arnab.exe`, which shows its
-  owner in About), about 5 minutes; `--edition <key>` builds one (PySide6/Qt 6.12, pinned — the last
+  owner, two email addresses and the copyright in About), about 5 minutes; `--edition <key>` builds one (PySide6/Qt 6.12, pinned — the last
   Qt that runs on Windows 10; `build.py` refuses another Qt).
+* **Activation** (2.7.5, `seiszone/licence.py`): an edition with `activation=True` needs a Keygen machine file per
+  PC. A new Keygen server = its public key added to `PUBLIC_KEYS`, then a new build. Never remove a key: the files
+  made with it would stop working.
 * **Publish an update:** raise the version in `src/seiszone/__init__.py`, `installer/version_info.txt` and
   `installer/SeisZone.iss`, write its entry in `src/seiszone/whats_new.py`, build, then
   `python installer/publish.py` (`--dry-run` first: it prints the What's new it will publish). The
@@ -60,4 +80,5 @@ site-specific configuration are kept outside this public repository.
 * Rules and commands for Claude: `CLAUDE.md`. Tools to use: `docs/toolkit.md`.
 * Overview of the parts and the data flow: `docs/architecture.md`; module contracts: `plan.md`.
 * Work history: `docs/history.md`.
-* User manual and guide: `docs/manual/`, `docs/user_guide.md`.
+* User manuals (one for each edition) and guide: `docs/manual/`, `docs/user_guide.md`; how the manuals are built:
+  `tools/manual/README.md`.

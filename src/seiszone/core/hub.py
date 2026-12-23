@@ -32,12 +32,16 @@ import time
 import numpy as np
 
 from . import history, utc_clock
+from .coverage import Spans
 
 log = logging.getLogger("seiszone")
 
 GAP_TOLERANCE = 0.5     # in samples: a jump bigger than this between records is a gap / overlap
 FUTURE_LIMIT = 600      # s ahead of UTC now before a record's time may be an outlier
 FUTURE_LOG_EVERY = 60   # s between warnings about such records
+OTHER_RATE_QUIET = 600  # s without data: then data of another sample rate count, however old they are
+LATE_REACH = 60         # s: late data also change the start of a filtered hour after them
+HELD_SECONDS = history.HISTORY_SECONDS + 3600   # how long the hub knows which data it has had
 
 
 class _Segment:
@@ -190,6 +194,11 @@ class DataHub:
         self.buffer_seconds = buffer_seconds
         self.buffers = {}                                    # sid -> StreamBuffer
         self.summaries = {}                                  # sid -> history.Summary (the last day)
+        self._aside = {}                                     # sid -> the Summary of the sample rate before
+        self.spans = {}                                      # sid -> coverage.Spans: the time held (the last day)
+        self._last_run = {}                                  # sid -> until when the loaded history reaches
+        self._saving = threading.Lock()                      # one save_history at a time
+        self.late = {}                                       # sid -> {hour: time.time() late data came for it}
         self.stats = {}                                      # sid -> dict (see _new_stats)
         self.descriptions = {}                               # "NET.STA" -> site description
         self.listeners = []                                  # fn(rec, source_id)
@@ -231,14 +240,14 @@ class DataHub:
             if (st is not None and rec.start > utc + FUTURE_LIMIT
                     and rec.start > st["last_end"] + self.buffer_seconds):
                 self._future(st, rec, utc)   # recorded and served, but kept out of the live data
+            elif (st is not None and abs(st["rate"] - rec.rate) > 1e-6 and rec.end <= st["last_end"]
+                    and now - st["last_arrival"] < OTHER_RATE_QUIET):
+                self._older_rate(st, rec)    # the same
             else:
                 if st is None or abs(st["rate"] - rec.rate) > 1e-6:
                     st = self.stats[sid] = self._new_stats(rec, source_id)
                     self.buffers[sid] = StreamBuffer(rec.rate, self.buffer_seconds)
-                    old = self.summaries.get(sid)
-                    if old is None or abs(getattr(old, "rate", rec.rate) - rec.rate) > 1e-6:
-                        self.summaries[sid] = history.Summary()
-                    self.summaries[sid].rate = rec.rate
+                    self._use_rate(sid, rec.rate)
                 else:
                     tol = GAP_TOLERANCE / rec.rate
                     if rec.start > st["last_end"] + tol:
@@ -247,6 +256,7 @@ class DataHub:
                         st["last_gap"] = (st["last_end"], rec.start)
                     elif rec.end < st["last_end"] - tol:
                         st["backfilled"] += 1
+                        self._note_late(sid, rec, now)
                 st["packets"] += 1
                 st["source"] = source_id or st["source"]
                 st["first"] = min(st["first"], rec.start)
@@ -257,6 +267,7 @@ class DataHub:
                 st["last_value"] = float(samples[-1])
                 self.buffers[sid].add(rec.start, samples)
                 self.summaries[sid].add(rec.start, rec.rate, samples)
+                self._held(sid, rec, st["last_end"])
             rec._samples = None   # the ring keeps raw bytes only; the live buffer holds a copy
         store = self.store
         if store is not None:
@@ -271,6 +282,35 @@ class DataHub:
         rec._samples = None   # what a listener decoded is not kept in the ring either
         return True
 
+    def _use_rate(self, sid, rate):
+        """The summary of the last day for this sample rate. The one of the rate before is kept aside: a
+        change back must not blank the time that counts as held."""
+        s = self.summaries.get(sid)
+        if s is not None and abs(s.rate - rate) < 1e-6:
+            return
+        before = self._aside.pop(sid, None)
+        if s is not None:
+            self._aside[sid] = s
+        s = before if before is not None and abs(before.rate - rate) < 1e-6 else history.Summary()
+        s.rate = rate
+        self.summaries[sid] = s
+
+    def _held(self, sid, rec, newest):
+        s = self.spans.get(sid)
+        if s is None:
+            s = self.spans[sid] = Spans()
+        s.add(rec.start, rec.end, GAP_TOLERANCE / rec.rate)
+        if s.a[0] < newest - HELD_SECONDS - 60:
+            s.drop_before(newest - HELD_SECONDS)
+
+    def _note_late(self, sid, rec, now):
+        hours = self.late.setdefault(sid, {})
+        for h in {int(rec.start // 3600) * 3600, int((rec.end + LATE_REACH) // 3600) * 3600}:
+            hours[h] = now
+        if len(hours) > 60:
+            for h in sorted(hours)[:-50]:
+                del hours[h]
+
     def _future(self, st, rec, now):
         st["future_rejected"] += 1
         self.future_rejected += 1
@@ -280,13 +320,24 @@ class DataHub:
                         "shown live (bad time stamp?)", rec.sid,
                         time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(rec.start)), rec.start - now)
 
+    def _older_rate(self, st, rec):
+        """Data from before a change of the sample rate that come after newer ones (the backfill
+        fetches the newest first): they must not reset the channel. Held all the same: nothing
+        better would come by asking again."""
+        st["other_rate"] += 1
+        self._held(rec.sid, rec, st["last_end"])
+        if st["other_rate"] == 1:
+            log.info("%s: the data before %s UTC have another sample rate (%g instead of %g per second) - "
+                     "recorded, but not shown", rec.sid, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(rec.end)),
+                     rec.rate, st["rate"])
+
     @staticmethod
     def _new_stats(rec, source_id):
         return {"sid": rec.sid, "net": rec.net, "sta": rec.sta, "loc": rec.loc, "cha": rec.cha,
                 "rate": rec.rate, "source": source_id, "packets": 0, "first": rec.start,
                 "last_end": rec.end, "last_arrival": 0.0, "latency": 0.0, "gaps": 0,
                 "gap_seconds": 0.0, "last_gap": None, "backfilled": 0, "last_value": 0.0,
-                "future_rejected": 0, "span": rec.end - rec.start}
+                "future_rejected": 0, "other_rate": 0, "span": rec.end - rec.start}
 
     def add_listener(self, fn):
         if fn not in self.listeners:
@@ -403,30 +454,109 @@ class DataHub:
             s = self.summaries.get(sid)
             return s.query(t0, t1) if s is not None else None
 
+    # --- which time is held (the backfill fetches exactly what is missing)
+    def holes(self, sid, t0, t1, shortest):
+        """[(from, to)] of [t0, t1) this PC has no data of for sid, without holes shorter than
+        `shortest` s. Exact to the sample for the last day."""
+        with self.lock:
+            s = self.spans.get(sid)
+            if s is not None:
+                return s.holes(t0, t1, shortest)
+        return [(t0, t1)] if t1 - t0 >= shortest else []
+
+    def late_arrival(self, sid, hour):
+        """When data of that hour (epoch s) last came late, i.e. behind newer data: time.time(),
+        or None. For what was made from the recorded data of the hour (history.RecordedData)."""
+        with self.lock:
+            return self.late.get(sid, {}).get(hour)
+
+    def held_channels(self):
+        """The channels with data of the last day (also of the last run)."""
+        with self.lock:
+            return list(self.spans)
+
+    def first_held(self, sid):
+        """Where the held data of the last day begin (None: nothing)."""
+        with self.lock:
+            s = self.spans.get(sid)
+            return s.a[0] if s is not None and s.a else None
+
+    def coverage(self):
+        """{sid: [[from, to], ...]}: the times held of every channel."""
+        with self.lock:
+            return {sid: self._coverage(sid) for sid in self.spans}
+
+    def _coverage(self, sid):
+        s = self.spans.get(sid)
+        return [[round(a, 4), round(b, 4)] for a, b in s.list()] if s is not None else []
+
+    def _load_held(self, sid, s):
+        """What the last run held of a channel. One saved by a version before 2.7.6 did not note it:
+        taken from its per-second summary."""
+        pairs = s.held
+        if pairs is None:
+            bins = np.asarray(s.arrays(-1)["idx"])
+            cut = np.flatnonzero(np.diff(bins) > 1)
+            pairs = zip(bins[np.concatenate(([0], cut + 1))], bins[np.concatenate((cut, [-1]))] + 1) \
+                if len(bins) else ()
+        try:
+            old = Spans.load(pairs)
+        except (TypeError, ValueError):
+            return
+        if not old.b:
+            return
+        self._last_run[sid] = old.b[-1]
+        for a, b in self.spans[sid].list() if sid in self.spans else ():
+            old.add(a, b, 0.0)
+        self.spans[sid] = old
+
     def first_time(self, sid):
-        """Start of the oldest sample the live buffer holds for sid (None: nothing)."""
+        """From where on the live buffer has all this PC holds of sid (None: it has nothing). After a
+        restart that is not its oldest sample: a hole of the last hour, filled now, is in the buffer,
+        and the data of the last run behind it only in the summary."""
         with self.lock:
             buf = self.buffers.get(sid)
-            return buf.first if buf else None
+            first = buf.first if buf else None
+            until = self._last_run.get(sid)
+            if first is None or until is None or until <= first:
+                return first
+            spans, segs = self.spans.get(sid), buf.segments
+            for i in range(len(segs) - 1, 0, -1):
+                a, b = segs[i - 1].end, segs[i].start
+                if a < until and b - a > 1.0 and spans is not None \
+                        and sum(y - x for x, y in spans.holes(a, b, 0.0)) < b - a - 1.0:
+                    return b
+            return first
 
     def save_history(self, path):
-        """Keep the per-second summaries of the last day for the next start."""
-        with self.lock:
-            sums = dict(self.summaries)
-            rates = {sid: getattr(s, "rate", 0.0) for sid, s in sums.items()}
-            return history.save_summaries(path, sums, rates)
+        """Keep the per-second summaries of the last day, and which time exactly they are made of,
+        for the next start. Any thread: the lock is held for one channel at a time."""
+        def channels():
+            since = history.oldest_bin()
+            with self.lock:
+                sids = sorted(self.summaries)
+            for sid in sids:
+                with self.lock:
+                    s = self.summaries.get(sid)
+                    one = None if s is None else (sid, s.rate, s.arrays(since), self._coverage(sid))
+                if one is not None:
+                    yield one
+        with self._saving:
+            return history.save_summaries(path, channels())
 
     def load_history(self, path):
         """The summaries saved by the last run (merged with anything already received)."""
         loaded = history.load_summaries(path)
         with self.lock:
             for sid, (rate, s) in loaded.items():
-                cur = self.summaries.get(sid)
+                cur, s.rate = self.summaries.get(sid), rate
                 if cur is None:
-                    s.rate = rate
                     self.summaries[sid] = s
-                elif abs(getattr(cur, "rate", rate) - rate) < 1e-6:
+                elif abs(cur.rate - rate) < 1e-6:
                     cur.load(s.arrays(-1))
+                else:
+                    self._aside.setdefault(sid, s)
+                self._load_held(sid, s)
         return len(loaded)
 
     def latest_time(self):
@@ -442,6 +572,10 @@ class DataHub:
             self.stats.pop(sid, None)
             self.buffers.pop(sid, None)
             self.summaries.pop(sid, None)
+            self._aside.pop(sid, None)
+            self.spans.pop(sid, None)
+            self.late.pop(sid, None)
+            self._last_run.pop(sid, None)
 
     def may_name(self, station, source_id):
         """True when another computer's link (source_id "net:..." / "slin:...") may give `station`

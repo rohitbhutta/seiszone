@@ -1,6 +1,6 @@
 # SeismoVerse: architecture
 
-Last updated: 2026-12-22 (version 2.7.5)
+Last updated: 2026-12-23 (version 2.7.7)
 
 This is the overview. The exact contract of each module (methods, fields, file formats) is in `plan.md`,
 section 5.
@@ -19,7 +19,7 @@ flowchart LR
   subgraph IN[Sources]
     A[SeedLink servers and instruments<br/>seedlink_client]
     B[Güralp digitisers, GCF<br/>gcf_link]
-    C[Gecko recorders calling in, TCP 58772<br/>gecko]
+    C[Gecko recorders, called by this PC<br/>or calling in on TCP 58772<br/>gecko]
     D[Other SeismoVerse PCs sending here<br/>gcf_receiver, seedlink_push]
   end
   A & B & C & D -->|miniSEED records| HUB((DataHub<br/>hub))
@@ -37,6 +37,11 @@ flowchart LR
 ```
 
 1. A source receives data in its own format and turns it into miniSEED records (`core/mseed.py`).
+   Beside each connection a background task fetches what is missing of the last day, the newest first: from
+   the SeedLink server (`seedlink_client`), a GCF server's numbered blocks (`gcf_link`) and the instrument's
+   memory card over its web page (`card_fill`). The hub knows which time of every channel is held
+   (`coverage`, saved with the one-day summaries), so only missing data are asked for, also after a restart
+   or a power cut.
 2. `DataHub.add_record()` drops duplicates, numbers the packet, updates the channel's statistics and live
    buffer, and calls its listeners (the recorder and the GCF server).
 3. The recorder appends records byte for byte to files cut at fixed UTC times (15, 30 or 60 minutes). At a
@@ -60,8 +65,9 @@ flowchart LR
 | Start | `run_seiszone.py`, `__main__.py`, `ui/app.py` | Log, single-instance check, settings, engine, main window, tray icon, update timer |
 | Command line | `core/cli.py` | `--engine`, `--probe`, `--add`, `--list`, `--version` without a window |
 | Engine | `core/engine.py` | Owns the thread; starts, stops and restarts every link and server; retries busy ports |
-| Hub | `core/hub.py`, `core/history.py`, `core/packet_store.py` | Live data, statistics, one-day summaries, packets on disk |
+| Hub | `core/hub.py`, `core/coverage.py`, `core/history.py`, `core/packet_store.py` | Live data, statistics, which time is held, one-day summaries, packets on disk |
 | Sources | `core/links.py` (base), `seedlink_client.py`, `gcf_link.py`, `gecko.py`, `gcf_receiver.py` | One reconnecting task per source |
+| Earlier data | `core/card_fill.py`, and in `seedlink_client.py`, `gcf_link.py` | Fetches the time before the connection and what was lost |
 | Formats | `core/mseed.py`, `core/gcf.py`, `core/stationxml.py` | miniSEED 2, GCF blocks, instrument responses |
 | Instrument finder | `core/probe.py` | From an IP address and port to a working source |
 | Serving | `core/seedlink_server.py`, `seedlink_push.py`, `gcf_server.py`, `peer_find.py` | Data to other programs and other SeismoVerse PCs; finding those PCs |
@@ -72,7 +78,8 @@ flowchart LR
 | Data server window | `ui/server_window.py` | What is sent to and received from other computers |
 | Look and size | `ui/theme.py`, `ui/screen_fit.py` | Colours and icons; keeps every window on the screen |
 | Updates | `core/updater.py`, `core/ed25519.py`, `ui/update_dialog.py`, `whats_new.py` | Finds, checks and installs a newer version |
-| Editions | `edition.py` | The same program built once per edition, each with its own installer |
+| Editions | `edition.py` | The same program built once per edition, each with its own installer; owner, email addresses and copyright text of an edition |
+| Activation | `licence.py`, `ui/licence_dialog.py` | PC code and signed activation file, for the editions that ask for it; checked at start, before the engine, offline |
 
 ## Network ports
 | Port | Direction | Use | At first start |
@@ -81,7 +88,8 @@ flowchart LR
 | TCP 18000 | in | Own SeedLink server, and SeedLink sent by another SeismoVerse PC | on |
 | UDP 1567 | in | Own GCF server and GCF receiver | off |
 | UDP 15670 | in | "Find SeismoVerse PCs" | on |
-| Instrument ports, usually 18000 and 1567 | out | Added sources | when added |
+| Instrument ports, usually 18000, 1567 and 58772 (Gecko) | out | Added sources | when added |
+| Instrument web page, TCP 80 | out | Names and StationXML when an instrument is added; earlier data from the memory card of a Güralp unit | when added |
 | HTTPS, GitHub only | out | Update check, at most once a day | can be switched off |
 | Internet time servers | out | True UTC, to show the delay of the data | on |
 
@@ -92,7 +100,7 @@ on, data from every computer that reaches the port is used, except from the addr
 ## Files on the user's PC
 | Folder | Holds |
 |---|---|
-| `%APPDATA%\SeismoVerse` | `config.json` (sources and settings), `state.json` (resume positions), `stationxml\` |
+| `%APPDATA%\SeismoVerse` | `config.json` (sources and settings), `state.json` (resume positions), `stationxml\`, `activation.lic` (editions that ask for it) |
 | `%LOCALAPPDATA%\SeismoVerse` | `logs\`, `ServerBuffer\` (packets of the last days; older ones are removed) |
 | `Documents\SeismoVerse` | `Recordings\` and `Exports\`; the user can choose other folders |
 

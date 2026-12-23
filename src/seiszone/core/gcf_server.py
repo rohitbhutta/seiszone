@@ -82,6 +82,7 @@ import numpy as np
 
 from .. import VERSION
 from . import gcf, netinfo, peer_find
+from .hub import OTHER_RATE_QUIET
 
 log = logging.getLogger("seiszone")
 
@@ -186,7 +187,7 @@ def source_name(sid, ids):
 
 
 class _Channel:
-    __slots__ = ("sid", "rate", "code", "den", "n", "grid", "pieces", "ids", "name")
+    __slots__ = ("sid", "rate", "code", "den", "n", "grid", "pieces", "ids", "name", "newest", "used")
 
     def __init__(self, sid, rate, ids):
         self.sid, self.rate, self.ids = sid, rate, ids
@@ -194,6 +195,7 @@ class _Channel:
         self.n, self.grid = _block_samples(rate, self.den)
         self.pieces = []
         self.name = source_name(sid, ids)
+        self.newest = self.used = 0.0          # end of the newest data; time.time() of the last
 
 
 class GcfServer(asyncio.DatagramProtocol):
@@ -492,7 +494,8 @@ class GcfServer(asyncio.DatagramProtocol):
         if y.dtype.kind == "f":
             y = np.round(y)
         y = y.astype(np.int64)
-        now = time.time()
+        now = ch.used = time.time()
+        ch.newest = max(ch.newest, rec.end)
         tol = 0.5 / ch.rate
         piece = None
         for p in ch.pieces:
@@ -562,6 +565,8 @@ class GcfServer(asyncio.DatagramProtocol):
         ch = self._channels.get(sid)
         if ch is not None and abs(ch.rate - rec.rate) < 1e-9:
             return ch
+        if ch is not None and rec.end <= ch.newest and time.time() - ch.used < OTHER_RATE_QUIET:
+            return None         # from before a change of the sample rate, fetched later (as DataHub.add_record)
         if sid in self._skipped and ch is None:
             return None
         if self.max_rate <= 0:

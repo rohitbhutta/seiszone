@@ -4,7 +4,12 @@ working instrument.
 Port box (or "IP:port" in the address field): empty = SeedLink on 18000, the default (and only
 when nothing answers there, GCF on 1567); a typed port is used as it is - SeedLink first, then
 GCF - so any SeedLink server on any port is found (SeisComP, ringserver, digitisers, another
-SeisZone ...).
+SeisZone ...). 58772 is a Kelunji Gecko (2.7.7): any number of them, each with its own address.
+
+A Gecko shows its station name as well (network, station, location): two recorders with one name
+would become one station, so a name that another instrument of this PC uses is reported, and a
+new one goes into the naming table (engine.name_gecko) before the source starts. The same recorder
+at a new address keeps its source.
 
 Detect runs core.probe.probe() in a QThread (it may take up to a few minutes over a slow VPN:
 SeedLink INFO, a GCF data sample, the instrument's web page and its StationXML). Its progress
@@ -13,19 +18,23 @@ lines stream into the dialog; then a result card shows what was found, the chann
 choice into a config source with Instrument.to_source(), saves the StationXML and hands the
 source to the engine.
 
-When nothing answers, the notes say why and "Add anyway as SeedLink" adds the address as a plain
-SeedLink source (every channel) - the engine keeps trying to connect in the background.
+When nothing answers, the notes say why and "Add anyway as SeedLink" (on port 58772: "as Gecko")
+adds the address as a plain source (every channel) - the engine keeps trying to connect in the
+background.
 """
 
 import html
 import logging
 import time
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QRegularExpression, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from ..core.gecko import name_holder, names_of, serial_key
+from ..core.probe import GECKO_PORT
 from . import theme
 from .screen_fit import scroll_body
 
@@ -81,6 +90,8 @@ class AddSourceDialog(QDialog):
         self.state = "idle"          # idle -> detecting -> found | nothing
         self._thread = None
         self._started = 0.0
+        self._target = ""            # what was typed for the running / last detection
+        self._own = ("", "", "")     # the names a found Gecko sends itself
         self.setWindowTitle("Add source")
         self.setWindowIcon(theme.icon("add"))
         self.setMinimumWidth(640)
@@ -89,8 +100,8 @@ class AddSourceDialog(QDialog):
         title = QLabel("Add an instrument or SeedLink server")
         title.setStyleSheet("font-size: 13pt; font-weight: 600;")
         intro = QLabel("Type its IP address. Leave the port empty for SeedLink on 18000 (the default), or "
-                       "type the port of any SeedLink or GCF server. SeismoVerse finds the stations, channels, "
-                       "sample rates and StationXML by itself.")
+                       f"type the port: {GECKO_PORT} for a Kelunji Gecko, or that of any SeedLink or GCF server. "
+                       "SeismoVerse finds the stations, channels, sample rates and StationXML by itself.")
         intro.setWordWrap(True)
         intro.setStyleSheet(f"color: {c['muted']};")
 
@@ -103,8 +114,9 @@ class AddSourceDialog(QDialog):
         self.port_edit = QLineEdit()
         self.port_edit.setPlaceholderText(f"{DEFAULT_SEEDLINK_PORT}")
         self.port_edit.setToolTip(f"Empty: SeedLink on {DEFAULT_SEEDLINK_PORT} (the default; GCF on 1567 only if "
-                                  "nothing answers there). Any other port: that port is used, SeedLink first, "
-                                  "then GCF.")
+                                  "nothing answers there). "
+                                  f"{GECKO_PORT}: a Kelunji Gecko whose USR-W610 is a TCP Server. Any other port: "
+                                  "that port is used, SeedLink first, then Gecko and GCF.")
         self.port_edit.setFixedWidth(90)
         self.port_edit.setMinimumHeight(30)
         self.port_edit.setStyleSheet("font-size: 11pt;")
@@ -221,6 +233,24 @@ class AddSourceDialog(QDialog):
         name_label = QLabel("Display name")
         name_label.setStyleSheet("border: 0;")
 
+        self.names_label = QLabel("Station name")
+        self.names_label.setStyleSheet("border: 0;")
+        self.names_box = QWidget()
+        names = QHBoxLayout(self.names_box)
+        names.setContentsMargins(0, 0, 0, 0)
+        self.net_edit, self.sta_edit, self.loc_edit = QLineEdit(), QLineEdit(), QLineEdit()
+        for edit, what, n in ((self.net_edit, "Network", 2), (self.sta_edit, "Station", 5), (self.loc_edit, "Location", 2)):
+            edit.setMaxLength(n)
+            edit.setValidator(QRegularExpressionValidator(QRegularExpression("[A-Za-z0-9]*"), edit))
+            edit.setPlaceholderText(what)
+            edit.setToolTip(f"{what} code, up to {n} letters or digits. Every Gecko needs its own station name; "
+                            "change it later in Settings > Gecko receiver.")
+            edit.textChanged.connect(lambda _t: self._check_names())
+            names.addWidget(edit, 1)
+        self.names_warning = QLabel()
+        self.names_warning.setWordWrap(True)
+        self.names_warning.setStyleSheet(f"color: {c['danger']}; font-weight: 600; border: 0;")
+
         self.channels = QTreeWidget()
         self.channels.setHeaderLabels(["Channel", "Rate (sps)", "Units", "Note"])
         self.channels.setRootIsDecorated(True)
@@ -243,12 +273,15 @@ class AddSourceDialog(QDialog):
         grid.addWidget(self.card_notes, 2, 0, 1, 4)
         grid.addWidget(name_label, 3, 0)
         grid.addWidget(self.name, 3, 1, 1, 3)
-        grid.addWidget(self.channels_label, 4, 0)
-        grid.addWidget(self.all_button, 4, 2)
-        grid.addWidget(self.none_button, 4, 3)
-        grid.addWidget(self.channels, 5, 0, 1, 4)
+        grid.addWidget(self.names_label, 4, 0)
+        grid.addWidget(self.names_box, 4, 1, 1, 3)
+        grid.addWidget(self.names_warning, 5, 0, 1, 4)
+        grid.addWidget(self.channels_label, 6, 0)
+        grid.addWidget(self.all_button, 6, 2)
+        grid.addWidget(self.none_button, 6, 3)
+        grid.addWidget(self.channels, 7, 0, 1, 4)
         grid.setColumnStretch(1, 1)
-        grid.setRowStretch(5, 1)
+        grid.setRowStretch(7, 1)
         return card
 
     # ------------------------------------------------------------------------------------
@@ -291,6 +324,10 @@ class AddSourceDialog(QDialog):
         self.channels_label.setVisible(state == "found")
         self.all_button.setVisible(state == "found")
         self.none_button.setVisible(state == "found")
+        is_gecko = state == "found" and self.inst is not None and self.inst.method == "gecko"
+        self.names_label.setVisible(is_gecko)
+        self.names_box.setVisible(is_gecko)
+        self._check_names()
         if detecting:
             self.tick.start()
         else:
@@ -326,6 +363,7 @@ class AddSourceDialog(QDialog):
             return
         self.error.hide()
         self.inst = None
+        self._target = text
         self.progress.clear()
         self.progress.appendPlainText(f"Detecting {text} ...")
         responses = getattr(self.engine, "responses", None)
@@ -380,19 +418,38 @@ class AddSourceDialog(QDialog):
         except ValueError:
             suggested = ""
         self.name.setText(suggested or inst.host)
+        if inst.method == "gecko":
+            self._fill_names(inst)
         self._fill_channels(inst)
         self._set_state("found")
-        self.name.setFocus()
+        if self._name_used_by():
+            self.sta_edit.setFocus()
+            self.sta_edit.selectAll()
+        else:
+            self.name.setFocus()
 
     def _show_nothing(self, lines):
         c = theme.COLORS
         self.progress_label.setText(f"Finished in {time.time() - self._started:.0f} s")
         self.card_title.setText(f"<span style='color:{c['warn']}'>&#9679;</span> Nothing found")
         self.card_summary.setText("<br>".join(html.escape(x) for x in lines))
-        self.card_notes.setText("Check the address and the port, and that this PC can reach the instrument "
-                                "(VPN connected?). If it is a SeedLink server that is slow to answer, you can "
-                                "still add it: SeismoVerse keeps trying to connect in the background.")
+        if self._for_gecko():
+            text = ("If the Gecko is only switched off or out of reach at the moment, you can still add it: "
+                    "SeismoVerse keeps calling it in the background.")
+            for x in ((self.engine.status() or {}).get("gecko") or {}).get("links") or []:
+                if self.inst is not None and str(x.get("peer", "")).rsplit(":", 1)[0] == self.inst.host:
+                    text = (f"The Gecko {x.get('serial') or ''} at this address already calls this PC by itself (see "
+                            "Gecko receiver in the Sources list), so it need not be added here.")
+        else:
+            text = ("Check the address and the port, and that this PC can reach the instrument "
+                    "(VPN connected?). If it is a SeedLink server that is slow to answer, you can "
+                    "still add it: SeismoVerse keeps trying to connect in the background.")
+        self.card_notes.setText(text)
         self.card_notes.show()
+        kind = "Gecko" if self._for_gecko() else "SeedLink"
+        self.manual_button.setText(f"Add anyway as {kind}")
+        self.manual_button.setToolTip(f"Add the address as a {kind} source with every channel; SeismoVerse "
+                                      "keeps trying to connect in the background")
         try:
             from ..core.probe import parse_target
             host = parse_target(self.edit.text())[0]
@@ -400,6 +457,56 @@ class AddSourceDialog(QDialog):
             host = ""
         self.name.setText(host)
         self._set_state("nothing")
+
+    def _for_gecko(self):
+        """The last detection was for a Gecko: its port was typed, or one answered without its name."""
+        return self._target.endswith(f":{GECKO_PORT}") or getattr(self.inst, "method", None) == "gecko"
+
+    # ------------------------------------------------------------------------------------
+    # the station name of a Gecko
+    # ------------------------------------------------------------------------------------
+    def _fill_names(self, inst):
+        """The names its data will get: its own, or those of the naming table."""
+        st = inst.stations[0]
+        locs = sorted({ch.get("loc") or "" for ch in st["channels"]}) or [inst.details.get("loc", "")]
+        self._own = (st["net"], st["sta"], locs[0])
+        names = names_of(self.config.get("gecko", "rename"), inst.details["serial"], *self._own)
+        self.loc_edit.setEnabled(len(locs) == 1)      # several sensors: their locations tell them apart
+        for edit, text in zip((self.net_edit, self.sta_edit, self.loc_edit), names):
+            edit.setText(text)
+        if len(locs) > 1:
+            self.loc_edit.setText("")
+            self.loc_edit.setPlaceholderText(", ".join(x or "--" for x in locs))
+
+    def gecko_names(self):
+        """(net, sta, loc) as typed."""
+        return tuple(e.text().strip().upper() for e in (self.net_edit, self.sta_edit, self.loc_edit))
+
+    def _name_used_by(self):
+        """Which other instrument of this PC has the typed station name ("" = none)."""
+        if self.state != "found" or self.inst is None or self.inst.method != "gecko":
+            return ""
+        net, sta, _loc = self.gecko_names()
+        same = self.config.find_source(self.inst.host, self.inst.port) or {}      # would be replaced
+        return name_holder(self.config, self.engine.status(), net, sta, self.inst.details["serial"], same.get("id", ""))
+
+    def _check_names(self):
+        who = self._name_used_by()
+        if who:
+            net, sta, _loc = self.gecko_names()
+            self.names_warning.setText(
+                f"The station name {net}.{sta} is already used by {who}. Every Gecko needs its own, otherwise their "
+                f"data are mixed in one station. Type another one, for example G{self.inst.details['serial'][-4:]}.")
+        self.names_warning.setVisible(bool(who))
+
+    def _new_names(self):
+        """What the naming table must say about this Gecko ({} = nothing), or None when it says so already."""
+        serial, table = self.inst.details["serial"], self.config.get("gecko", "rename") or {}
+        want = {f: v for f, v, own, edit in zip(("net", "sta", "loc"), self.gecko_names(), self._own,
+                                                (self.net_edit, self.sta_edit, self.loc_edit))
+                if v != own and edit.isEnabled()}
+        have = next((v for k, v in table.items() if serial_key(k) == serial_key(serial)), {})
+        return None if want == have else want
 
     def _fill_channels(self, inst):
         self.channels.blockSignals(True)
@@ -493,6 +600,8 @@ class AddSourceDialog(QDialog):
                     if (st["net"], st["sta"]) in bare and (st["net"], st["sta"]) not in have:
                         src["stations"].append({"net": st["net"], "sta": st["sta"], "desc": st.get("desc", ""),
                                                 "selectors": []})
+        elif inst.method == "gecko":        # it has not sent data yet: everything that comes
+            src = inst.to_source()
         else:  # only stations whose channel list the server did not give: all their channels
             src = inst.to_source()
             src["stations"] = [s for s in src.get("stations", []) if (s["net"], s["sta"]) in bare]
@@ -507,11 +616,28 @@ class AddSourceDialog(QDialog):
         except ValueError as e:
             self.show_error(str(e))
             return
+        names = None
+        if src["kind"] == "gecko":
+            net, sta, _loc = self.gecko_names()
+            if not (net and sta):
+                self.show_error("Give the Gecko a network and a station name, for example SS and SMR03.")
+                return
+            who = self._name_used_by()
+            if who and QMessageBox.question(
+                    self, "Station name already used",
+                    f"The station name {net}.{sta} is already used by {who}.\n\nThe data of both are then mixed in one "
+                    "station. Add this Gecko with the same name anyway?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                self.sta_edit.setFocus()
+                self.sta_edit.selectAll()
+                return
+            names = self._new_names()
         self._save_stationxml(src)
-        self._finish(src)
+        self._finish(src, names)
 
     def add_manual(self):
-        """Nothing was detected: add the address as a SeedLink source with every channel."""
+        """Nothing was detected: add the address as a SeedLink source (a Gecko on its own port) with
+        every channel."""
         try:
             from ..core.probe import parse_target
             host, port = parse_target(self.target())
@@ -526,6 +652,10 @@ class AddSourceDialog(QDialog):
         src = {"kind": "seedlink", "host": host, "port": port or DEFAULT_SEEDLINK_PORT,
                "name": self.name.text().strip() or host, "stations": [],
                "details": {"added_without_detection": True}}
+        if self._for_gecko():
+            del src["stations"]
+            src.update(kind="gecko", port=port or GECKO_PORT,
+                       gecko={"serial": self.inst.details.get("serial", "")} if self.inst else {})
         self._finish(src)
 
     def _save_stationxml(self, src):
@@ -543,19 +673,38 @@ class AddSourceDialog(QDialog):
             except (OSError, ValueError) as e:
                 log.warning("StationXML of %s.%s could not be saved: %s", net, sta, e)
 
-    def _finish(self, src):
-        """Hand the source to the engine; an existing source for the same address is replaced
-        (keeping its id, so SeedLink resumes where it stopped) only if the user agrees."""
+    def _same_gecko(self, src):
+        """The source of the same recorder at another address, or None."""
+        serial = (src.get("gecko") or {}).get("serial")
+        for s in self.config.sources() if serial else []:
+            theirs = (s.get("gecko") or {}).get("serial")
+            if theirs and serial_key(theirs) == serial_key(serial):
+                return s
+        return None
+
+    def _finish(self, src, names=None):
+        """Hand the source to the engine; an existing source for the same address (or the same Gecko
+        at its old address) is replaced (keeping its id, so SeedLink resumes where it stopped) only
+        if the user agrees. names: for the naming table, see _new_names()."""
         existing = self.config.find_source(src["host"], src["port"])
+        ask = "" if not existing else (
+            f"{src['host']}:{src['port']} is already in SeismoVerse as "
+            f"'{existing.get('name') or existing['host']}'.\n\nReplace it with what was found now?")
+        if not existing:
+            existing = self._same_gecko(src)
+            if existing:
+                ask = (f"This Gecko (serial number {src['gecko']['serial']}) is already in SeismoVerse as "
+                       f"'{existing.get('name') or existing['host']}', with the address {existing['host']}:"
+                       f"{existing['port']}.\n\nUse the new address {src['host']}:{src['port']} for it from now on?")
         try:
             if existing:
-                ans = QMessageBox.question(
-                    self, "Source already added",
-                    f"{src['host']}:{src['port']} is already in SeismoVerse as "
-                    f"'{existing.get('name') or existing['host']}'.\n\nReplace it with what was found now?",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+                ans = QMessageBox.question(self, "Source already added", ask,
+                                           QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
                 if ans != QMessageBox.Yes:
                     return
+            if names is not None:           # before its first record comes
+                self.engine.name_gecko(src["gecko"]["serial"], names)
+            if existing:
                 src = dict(src, id=existing["id"], enabled=True, added=existing.get("added", time.time()))
                 result = self.engine.update_source(src)
                 log.info("source replaced: %s:%s (%s)", src["host"], src["port"], src["name"])

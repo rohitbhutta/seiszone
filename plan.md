@@ -18,7 +18,7 @@ are carried over and cleaned up.
 | G1 | One application named **SeisZone**, no third-party names in it | everything |
 | G2 | Add an instrument with only **IP + port**; SeisZone finds station, site, channels, StationXML itself | `core/probe.py`, `ui/add_source_dialog.py` |
 | G3 | Güralp Fortimus over SeedLink (18000) and GCF (1567 UDP/TCP) | `core/seedlink_client.py`, `core/gcf_link.py` |
-| G4 | Kelunji Gecko SMR03 via USR-W610 connecting in on TCP 58772 (no SRC Streams) | `core/gecko.py` |
+| G4 | Kelunji Gecko SMR03 via USR-W610 connecting in on TCP 58772 (no SRC Streams); 2.7.7: also called by this PC, added with IP and port, any number on one port | `core/gecko.py` |
 | G5 | Any other SeedLink server (e.g. IN.DDI, CI.TEDT) | `core/seedlink_client.py` |
 | G6 | Live multi-channel viewer windows (any number, each its own window): time window, amplitude zoom, scaling, window and per-channel filters with a filter design, units, offsets, spectrograms, cursors, details (1.1.0) | `ui/viewer_window.py`, `ui/waveform_view.py`, `ui/filter_dialog.py`, `ui/viewer_dialogs.py`, `core/dsp.py` |
 | G7 | Channel table: rate, latest sample, latency, gaps, packets, status colour | `ui/channels_panel.py` |
@@ -65,8 +65,10 @@ seiszone/
       mseed.py         Record, parse_record, iter_records, read_file, encode_segment, encode_records
       gcf.py           GCF block decoder, BTP stream parser, default SEED names
       hub.py           DataHub, StreamBuffer
+      coverage.py      Spans: which time of a channel this PC holds
       links.py         Link base class (state, feed(), pause())
       seedlink_client.py  SeedLinkClient(Link)
+      card_fill.py     CardFill: earlier data from an instrument's memory card
       seedlink_server.py  SeedLinkServer
       gecko.py         GeckoReceiver (Kelunji Gecko telemetry, listens on 58772)
       gcf_link.py      GcfLink(Link) (Scream UDP pull, TCP/BTP)
@@ -126,6 +128,16 @@ Any thread: `stream_ids()`, `stats_snapshot() -> {sid: {sid, net, sta, loc, cha,
 packets, first, last_end, last_arrival, latency, gaps, gap_seconds, last_gap, backfilled,
 last_value, future_rejected}}`, `window(sid, t0, t1) -> [(start, rate, ndarray)]`, `latest_time()`,
 `descriptions` dict "NET.STA" -> text, `forget_stream(sid)`, `set_buffer_seconds(s)`.
+Which time is held (2.7.6, any thread; `core/coverage.py` `Spans`, exact to the sample, the last day):
+`holes(sid, t0, t1, shortest) -> [(from, to)]`, `first_held(sid)`, `held_channels()`, `coverage()`,
+`late_arrival(sid, hour)` (when data of that UTC hour last came behind newer data). `save_history(path)` /
+`load_history(path)` keep the per-second summaries and the times held in one file, so that after a crash
+nothing counts as held that cannot be shown; the engine saves it at stop and every `HISTORY_EVERY` (30 min,
+in an executor, one channel after the other). `first_time(sid)`: from where on the live buffer has all this PC holds (after a restart
+not its oldest sample: what the last run held is only in the summary).
+A record of another sample rate that is older than the channel's newest data (the backfill after a change
+of the rate) is recorded and served, but does not reset the channel (`other_rate` in the statistics). The
+summary of the rate before is kept aside, so a change back shows the day again.
 Data times are compared with `utc_clock.now()` (latency, the future check); arrival times
 (`last_arrival`) are PC clock.
 A record starting more than 600 s ahead of UTC now and more than the buffer length past
@@ -137,7 +149,8 @@ the statistics). The ring keeps raw bytes only (decoded samples are dropped afte
 `Link(src, hub, state)`; attributes `state detail packets duplicates bytes last_packet since
 failures kick`; `feed(rec)`, `set_state(state, detail)`, `status() -> dict`,
 `await pause(stop) -> stopped?`, `async run(stop)` (reconnects forever, returns when stop set,
-drops the connection and reconnects at once when `kick` is set).
+drops the connection and reconnects at once when `kick` is set). `fetching(text)` shows what a fetch of
+earlier data is doing in `detail` ("live - ..."; "" = ended: back to `usual_detail()`).
 
 ### 5.4 Config — `config.py` (written)
 `Config(path)`: `get(section, key=None, default=None)`, `set(section, key, value)`,
@@ -163,9 +176,40 @@ servers that answer `ERROR`: retry that station without the sequence number). If
 empty use uni-station mode (`SELECT`s then `DATA`). Keep-alive: send `INFO ID` after 60 s
 without data; reconnect after 180 s without any byte. Save the last seq per station with
 `State.set_seq` (throttled by State). Every record goes through `Link.feed`. Never raises.
-Missed-data fetch (1.2.1, after 1.4.0): waits up to `LIVE_WAIT` (20 s) for the live
-connection's first record of its stations (it stops there), parses each read without decoding
-and decodes the records together (`mseed.decode_many`; a damaged record gets None, dropped).
+Missed-data fetch (rewritten in 2.7.6), task `_older_data` beside every connection:
+* What: `State["seedlink_gaps"]["<source>|<station>"]` = `[[begin, end|None], ...]` (None = up to the
+  live data; a single number, the form of 2.7.5 and older, = one open piece). Pieces lose what the hub
+  holds already. Once per start, the holes of the last day common to all channels of a station are added
+  (in at most 8 pieces). A channel that is new here while its station is not (looked for every `NEW_LOOK` s,
+  as its first record may come late) gets its last day alone: key `<source>|NET.STA.LOC.CHA`, fetched
+  after the stations with a `SELECT` of its own (`_new_channels`).
+* How: waits up to `LIVE_WAIT` (20 s) for the first live record, then rounds of `NEWEST_FIRST` (15 min,
+  1 h, 4 h, then the rest), newest first, each over one second connection with `TIME`. A round ends at
+  the first packet the live connection has had too, or when all channels are past the piece's end.
+  Records are parsed without decoding, those held already dropped, the rest decoded together.
+* A lost or stuck connection is no end: the round goes on from where it was after `BACKFILL_RETRY`;
+  after `TRIES` rounds without anything new it waits `TRY_LATER`.
+* A server that filled its own gaps later (another SeismoVerse) holds older data behind newer ones: what is
+  still missing after the last round is read once more in one go, up to the live data (`_read_through`). Not
+  for Güralp units (they send in order and have the card), and not for a time before the oldest data an
+  ordinary server sent. It ends when done, or after `TRIES` connections that sent nothing new; a connection
+  that failed at once does not count. After an outage the newest piece comes before it.
+* `TIME` refused: `INFO STATIONS`/`STREAMS` gives `begin_seq`, asked for with `DATA <begin_seq>`.
+* Uni-station mode (no station list) is live first and fetched the same way.
+* A fetch also ends as soon as the live connection has received a record the fetch took itself: a server may
+  send every new packet to the fetch first, so that none is ever held already (2.7.7).
+* Afterwards a Güralp unit's memory card (5.5a).
+
+### 5.5a Memory card of an instrument — `core/card_fill.py` (2.7.6)
+`CardFill(link, seconds)`, `await run()` (as long as the link is connected; ends when the unit has no
+Storage page). `GET /tab9.html` once -> `recorded_channels(page)`; `candidates(sid, listed)`: the very
+name, else same NET.STA + channel and the same first character of the location. Then, for the newest
+hole of all channels of the link (`hub.holes`): `GET /data?channel=<tap>&from=<s>&to=<s>` (the maker's
+published way to download recorded data). One request at a time per host, `MAX_PARALLEL` hosts, pieces
+by age (`PIECES`), shorter after a failure. What the card did not have is asked for again after
+`RETRY`; looks for new holes every `LOOK_AGAIN` s. Records are renamed to the live channel; partly
+held ones are cut (`only_missing`); another sample rate is never used. Only GET requests, never a
+page's button.
 
 ### 5.6 SeedLink server — `core/seedlink_server.py`
 `SeedLinkServer(hub, organization="SeisZone")`, `async handle(reader, writer)`, `.clients`
@@ -185,7 +229,7 @@ INFO XML like a standard server (`<seedlink software="SeisZone v1.0.0" organizat
 begin_time end_time>`), packed into `SLINFO *`/`SLINFO  ` 520-byte packets. Station
 descriptions come from `hub.descriptions`.
 
-### 5.7 Gecko receiver — `core/gecko.py`
+### 5.7 Gecko receiver and Gecko link — `core/gecko.py`
 `GeckoReceiver(hub, rename=None)`, `async handle(reader, writer)`, `.links` {peer: status dict
 peer/serial/station/sitename/records/bytes/since}. Native Gecko telemetry framing exactly as
 the old `gecko_seedlink_bridge.GeckoReceiver` (frame `0x55 type len src dst time seq payload
@@ -193,6 +237,18 @@ xor32`, hub hello 0xFB, hello reply 0xFD, ack 0xFF, text 0x8A `sampling 1` / `? 
 miniSEED 0x88; ack at start then every 3 packets or 1 s; close after 120 s silence). Records go
 to `hub.add_record(rec, "gecko:<serial>")`. Optional rename table {serial: {net, sta, loc}}.
 `hub.descriptions["NET.STA"] = "<sitename> - Kelunji Gecko <serial>"`.
+`talk(reader, writer, st, add, called, skip)` is the conversation itself, used for both directions.
+A Gecko this PC calls (2.7.7; its USR-W610 is a TCP Server): `GeckoLink(Link)`, `kind = "gecko"`, one per
+source, records under the source's own id. It says exactly what the receiver says; no answer within
+`FIRST_ANSWER` = 30 s, a hub's words or a closed line end the connection with a reason in plain words, and
+it calls again. `src["gecko"]` = {serial, net, sta, loc, desc} (the recorder's OWN names) + `skip` [[loc, cha]]
+(channels the user did not tick; everything else is used, also what comes later). `status()` adds serial,
+station, sitename and `note`.
+Names: ONE table for both directions, `config["gecko"]["rename"]` by serial, held by the GeckoReceiver;
+`Engine.name_gecko(serial, names)` changes one entry. `note(st)`: another connected recorder has the same
+station name (their data would be one station; warned once in the log); GeckoLink also: another serial than
+the one added answers. `name_holder(config, status, net, sta, serial, skip)`: who uses a name already
+(Add source, `--add`). Not proven with a real Gecko yet: that it answers a call the same way.
 
 ### 5.8 GCF link — `core/gcf_link.py`
 `GcfLink(Link)`, `kind = "gcf-udp" | "gcf-tcp"` from `src["kind"]`. UDP: GCFPING, GCFSEND:B,
@@ -205,13 +261,22 @@ other streams are not used), duplicates dropped (key: system id, stream id, star
 else the first seen); blocks of other system ids are dropped. Status blocks logged; in a bare
 TCP stream only plausible (printable) status blocks are believed, and a block cut by a read
 boundary waits for its rest.
+Earlier data (2.7.6), task `_older_data` beside every connection: servers whose datagrams have the
+version-40 trailer are asked for older blocks by number (TCP, same port: `0xFE` -> oldest number, `0xFF` +
+2-byte number -> the block or `FF FF FF FF`; the maker's DM24 MkIII manual 8.2.3), newest first, as far as
+something of the last day is missing, and for the numbers lost on the way; a damaged block costs only itself.
+The TCP form for version 45
+(what the user's units send) is not published: not asked. Then the memory card (5.5a).
 
 ### 5.9 Probe — `core/probe.py`
 Port of `instrument_probe.py` of the earlier Gecko add-on project (read-only detection: SeedLink HELLO/INFO,
 GCF UDP/TCP sample, Güralp web page status/data-stream/StationXML), without any third-party
 viewer names. Adds `Instrument.to_source(selected=None) -> dict` (a valid config source:
 seedlink -> `stations` with selectors from `selectors_for`; gcf -> `gcf` net/sta/desc/map/system_id;
-several digitisers on one port: the one the web page names, else the one with most blocks),
+several digitisers on one port: the one the web page names, else the one with most blocks; gecko ->
+`gecko`, see 5.7). `gecko_sample(host, port)`: port 58772 is Gecko only, 8899 (a W610 from the factory)
+Gecko first, other ports after the first SeedLink try; it never acknowledges a record, so nothing is lost
+by looking. Also
 `Instrument.summary_lines()` for the dialog. `probe(text, log, prefer_direct=True, need_xml=None)`.
 
 ### 5.10 StationXML — `core/stationxml.py`
@@ -298,7 +363,7 @@ values (µV per count, resistor, coil constant) are kept per station in config `
 loop; opens SeedLink server and Gecko listeners — a port that is busy is reported, not fatal;
 starts one task per enabled source), `stop(timeout=5)`; thread-safe:
 `add_source(src) -> src` (validated, saved, started), `remove_source(id)`,
-`update_source(src)`, `set_enabled(id, bool)`, `reconnect(id)`, `apply_settings()` (restart
+`update_source(src)`, `set_enabled(id, bool)`, `reconnect(id)`, `name_gecko(serial, names)`, `apply_settings()` (restart
 listeners after a settings change), `call_soon(fn, *args)`, `status() -> {"sources": {id:
 link.status()}, "gecko": {"ports", "listening", "error", "owner", "owner_pid", "links": [...]},
 "server": {"port", "listening", "error", "owner", "owner_pid", "clients", "peers"}, "started"}`.
@@ -405,11 +470,10 @@ width / pps, `MIN_WINDOW` 2 s to `MAX_WINDOW` one day; a mouse zoom sets the sca
 is a QToolBar (overflow instead of a minimum width), per-channel `label`. Long windows (>=
 `SUMMARY_PX` 2 s per pixel): the part older than the live buffer is drawn from per-second
 summaries (`core/history.py`: hub `Summary` of the last day, saved to `view_history.npz` beside the
-config at engine stop and loaded at start; `RecordedData` reads the recording folders in a
+config every 30 minutes and at engine stop, loaded at start; `RecordedData` reads the recording folders in a
 background thread - full-resolution segments for short windows, per-hour filtered summaries for
 long ones; `generation` tells the viewer to recompute). `mseed.decode_many` decodes whole files
-with numpy. SeedLink client: no resume number yet -> `TIME <now - BACKFILL_SECONDS (1 day)>`, then
-DATA. Probe: IP only -> SeedLink (3 HELLO tries), GCF 1567 only when no SeedLink answers; IP:18000
+with numpy. SeedLink client: no resume number yet -> live first, and its last day beside it (5.5). Probe: IP only -> SeedLink (3 HELLO tries), GCF 1567 only when no SeedLink answers; IP:18000
 -> SeedLink only; IP:1567 -> GCF only, never switched. Filter specs have an optional `gain` (dB);
 the design dialog's graph takes left / right button clicks and drags (`_DesignBox`).
 
@@ -431,6 +495,29 @@ delay, checked, error}`, `check()`, `start(servers)` (background thread, idempot
 step > 2 s re-checks at once), `turn_off()`, `stop()`. Module: `clock`, `now()`, `describe(offset)`.
 Engine.start() starts it unless config "time".check is false or SEISZONE_TIME_CHECK=off;
 Engine.status()["clock"] = clock.status(); the main window status bar shows it (`clock_status`).
+
+### 5.18 Activation — `licence.py`, `ui/licence_dialog.py` (2.7.5)
+Only for editions with `Edition.activation`. No Qt in `licence.py`. `pc_code(pc=None) -> "SV-XXXXXX-XXXXXX-XXXXXX"`
+(motherboard, Windows, built-in network card; each a 30-bit hash; `000000` = not told; at least 2 of 3 needed).
+`read(text, keys) -> Licence(pc_code, issued, expires|None)` checks a Keygen machine file (`base64+ed25519`, signed
+text `machine/<enc>`); `check(text, keys, pc, now)` also wants 2 of 3 parts of this PC and no past end date (the
+PC clock matters only with an end date). `install(path)` checks and keeps a copy as `activation.lic` beside
+config.json; `installed()`, `problem() -> "" | why not`, `days_left`, `describe`. Every refusal is a `LicenceError`
+with text for the user. `ui.app.main` calls `ensure_activated()` before the engine is made; `core/cli.py` answers 4
+for --engine / --probe / --add. Never checked while the program runs. `PUBLIC_KEYS`: one key per Keygen server whose
+files are accepted; adding one keeps the older files valid.
+
+### 5.19 Editions, copyright, licences — `edition.py`, `ui/main_window.py`, `installer/build.py` (2.7.5)
+`Edition(key, owner, emails, setup_suffix, activation)` (`emails`: a tuple, one About line each); `current()`, `setup_asset(e)`, `version_line(e)`.
+`copyright_line(e)` ("Copyright © 2026 <owner>. All rights reserved.") and `copyright_terms(e)` are "" without an
+owner, so the main edition shows no copyright and no names. Used by AboutDialog (`notice`), `build.write_version_file(e)`
+(LegalCopyright of the exe), `build.installer(e)` (`/DCopyright` → AppCopyright, VersionInfoCopyright) and the manual.
+**The copyright is not registered: no text says that it is** (tests check the word). Beside a copyright notice the
+LGPL (4c) wants Qt's own, and the way to its licence: About has both. `build.write_licences()` makes
+`docs/open_source_licences.txt` (Qt with LGPL + GPL, Python, OpenSSL, `LICENSED_PACKAGES`); Help > Open-source
+licences opens it (`licences_path()`, None in a source run). A new package in the program = its name in
+`LICENSED_PACKAGES`. `build.drop_gpl_only_parts()` takes out Qt Virtual Keyboard (GPL only, unused) and stops the build
+when another GPL-only Qt module is packed.
 
 ### 5.16 Ports — `core/ports.py`
 Windows only (ctypes, no extra package); elsewhere every call is a no-op (None / [] / False).

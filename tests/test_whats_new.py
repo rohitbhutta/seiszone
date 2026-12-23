@@ -46,7 +46,19 @@ def test_2_7_5_carries_the_unpublished_2_7_4():
     what 2.7.4 changed too. Every edition shows them: no names."""
     text = whats_new.notes("2.7.5")
     assert text and "Start" in text and "What's new" in text and "About" in text
-    for name in ("Arnab", "Rohit", "Owner:"):
+    assert "copyright" in text and "Open-source licences" in text and "regist" not in text.lower()
+    for name in ("Arnab", "Rohit", "Owner:", "@"):
+        assert name not in text, name
+
+
+def test_2_7_6_carries_the_unpublished_2_7_4_and_2_7_5():
+    """An updating 2.7.3 copy shows the notes of the newest version only."""
+    text = whats_new.notes("2.7.6")
+    for word in ("before the connection", "memory card", "GCF", "Start", "What's new", "About", "copyright",
+                 "Open-source licences", "Activation"):
+        assert word in text, word
+    assert "regist" not in text.lower()
+    for name in ("Arnab", "Rohit", "Owner:", "@"):
         assert name not in text, name
 
 

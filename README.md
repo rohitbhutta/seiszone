@@ -8,7 +8,7 @@ SeedLink so other programs can read it.
 It is built only on open standards: SeedLink 3, Guralp GCF / Scream protocol, Kelunji Gecko
 telemetry framing, miniSEED 2 and FDSN StationXML.
 
-Version 2.7.4 (named SeisZone up to 1.9.0). User manual (Word and PDF): `docs/manual/`. Python 3.14, PySide6 (Qt 6), pyqtgraph, numpy, scipy.
+Version 2.7.7 (named SeisZone up to 1.9.0). User manual (Word and PDF, one for each edition): `docs/manual/`. Python 3.14, PySide6 (Qt 6), pyqtgraph, numpy, scipy.
 
 ## Features
 
@@ -16,14 +16,18 @@ Version 2.7.4 (named SeisZone up to 1.9.0). User manual (Word and PDF): `docs/ma
   (Scream UDP and TCP) and the Guralp web page, and reads the station, site, channels and
   StationXML by itself. Examples: Guralp Fortimus `10.8.0.182:18000` (SeedLink) or
   `10.8.0.182:1567` (GCF), or any public SeedLink server.
-* **Kelunji Gecko SMR03** over a USR-W610 serial-to-WiFi/LAN converter: the Gecko connects
-  *in* to this PC on TCP port 58772. No other software is needed.
+* **Kelunji Gecko SMR03** over a USR-W610 serial-to-WiFi/LAN converter, any number of them on the
+  same port: added with IP address and port 58772 (2.7.7; USR-W610 as TCP Server), or connecting
+  *in* to this PC on TCP port 58772 (USR-W610 as TCP Client). No other software is needed.
+* **Data from before the connection** (2.7.6): after an instrument is connected, its last day is fetched
+  beside the live data, the newest minutes first - from the SeedLink server, and for Guralp units also
+  from the memory card over the unit's web page. Only what the instrument still holds can come.
 * **Viewer windows**: tick channels and open them in a viewer window of its own (any number;
   reopened at the next start if wanted). Many channels stacked or overlaid with a label box per
   channel (station, channel, units; colours by component), a time scale in pixels per second up
   to one day with the **history of the last day** (per-second summaries kept and saved by
-  SeismoVerse, the user's recordings read in the background, a new SeedLink station's last day
-  fetched at its first connection), amplitude zoom, the window filter switched on and off (F) and every channel's own
+  SeismoVerse, the user's recordings read in the background, and the data from before the
+  connection), amplitude zoom, the window filter switched on and off (F) and every channel's own
   filter (default band-pass, high-pass, low-pass, band-pass, own designs in a filter design
   window, saved filters), counts or physical units (StationXML or a calibration you enter,
   acceleration also in g), auto / common / fixed scaling and per-channel scale factors, offsets
@@ -173,7 +177,7 @@ program is shown as `in use by another program` (the log gives its process id).
 ## Publishing an update
 
 Installers are published as GitHub Releases of the **public** repository
-`rohitbhutta/seismoverse-releases` (this source repository stays private). SeismoVerse asks it
+`rohitbhutta/seismoverse-releases` (it holds only installers, never the source). SeismoVerse asks it
 for the newest release once a day and with Help > Check for updates (core/updater.py), downloads
 `SeismoVerseSetup.exe` (https GitHub addresses only, also for redirects) and starts it
 (`/SILENT /SUPPRESSMSGBOXES /SHOWAPP=1`: setup closes SeismoVerse, updates it and opens it
@@ -182,11 +186,22 @@ SHA-256 by a key in `TRUSTED_KEYS` and the installer has that SHA-256. So even s
 into the GitHub account could not make SeismoVerse install anything.
 
 **Editions** (2.7.5, `src/seiszone/edition.py`): the same program is built once per edition. An
-edition may name the owner of the copy (About shows it) and has its own installer in every
+edition may name the owner of the copy and the email addresses to write to (About shows them, with the copyright) and has its own installer in every
 release (`SeismoVerseSetup.exe` for the main edition, `SeismoVerseSetup-Arnab.exe` ...), with its
 own checksum and signature; the signature of an edition other than main also names the edition.
 Each copy downloads only its own edition's installer, so an update never changes the edition.
 `installer/build.py` builds every edition and `installer/publish.py` publishes them in one release.
+
+**Activation** (2.7.5, `src/seiszone/licence.py`): an edition can ask for an activation file at the first
+start (`Edition.activation`; the main edition does not). The file is a machine file of the licensing server
+[Keygen](https://keygen.sh), signed for one PC and checked offline with the public keys in `PUBLIC_KEYS`.
+
+**Copyright and licences** (2.7.5): an edition with an owner shows the owner's copyright in About, in the
+properties of the program and of the installer, and in its manual. The text is in one place,
+`edition.copyright_line()` and `copyright_terms()`. The copyright is not registered, so no text may say that it
+is. Qt (GNU LGPL version 3) and the other open-source parts keep their own licences: `installer/build.py`
+collects them into `docs/open_source_licences.txt` of the installed program (Help > Open-source licences);
+`installer/licences/` holds the texts that no installed package brings.
 
 **The signing key** is `%USERPROFILE%\.seismoverse-release\signing.key` on the build PC - never
 in this repository, never on GitHub. **Keep a copy offline** (a USB stick in a safe place): if it

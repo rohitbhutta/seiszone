@@ -16,6 +16,8 @@ installer is compiled, and the module is removed again - also when the build fai
 Steps:
   0. Checks: the version files carry seiszone.VERSION, and PySide6 / Qt is 6.12.x (the last Qt
      that runs on Windows 10; requirements.txt pins it too).
+  0b. For each edition: build/work/version_info_<key>.txt (the exe's properties with the edition's
+     copyright) and build/work/open_source_licences.txt (Help > Open-source licences).
   1. tools/make_icon.py draws assets/seiszone.ico and .png (so exe and installer match the app).
   2. PyInstaller, one folder, windowed, name SeismoVerse, entry installer/seiszone_launcher.py.
      All SeisZone modules are listed as hidden imports (some are imported only when a window or
@@ -50,6 +52,7 @@ APP_DIR = os.path.join(DIST, APP_NAME)
 EXE = os.path.join(APP_DIR, f"{APP_NAME}.exe")
 ISS = os.path.join(ROOT, "installer", "SeisZone.iss")     # (file name kept from before the rename)
 VERSION_FILE = os.path.join(ROOT, "installer", "version_info.txt")
+LICENCES = os.path.join(ROOT, "installer", "licences")      # texts that no installed package brings
 LAUNCHER = os.path.join(ROOT, "installer", "seiszone_launcher.py")
 ICON = os.path.join(ROOT, "assets", "seiszone.ico")
 EDITION_MODULE = os.path.join(SRC, "seiszone", edition.BUILD_MODULE + ".py")
@@ -77,6 +80,90 @@ def run(cmd, **kw):
     rc = subprocess.call(cmd, cwd=ROOT, **kw)
     if rc != 0:
         raise BuildError(f"{os.path.basename(cmd[0])} failed with exit code {rc}")
+
+
+NO_OWNER_COPYRIGHT = "SeismoVerse"       # what the files of an edition without an owner carry
+
+
+def write_version_file(e):
+    """build/work/version_info_<key>.txt: installer/version_info.txt with this edition's copyright."""
+    with open(VERSION_FILE, encoding="utf-8") as fh:
+        text = fh.read()
+    old = f"StringStruct('LegalCopyright', '{NO_OWNER_COPYRIGHT}')"
+    if text.count(old) != 1:
+        raise BuildError(f"{VERSION_FILE} has no line {old}")
+    new = f"StringStruct('LegalCopyright', {edition.copyright_line(e) or NO_OWNER_COPYRIGHT!r})"
+    path = os.path.join(WORK, f"version_info_{e.key}.txt")
+    os.makedirs(WORK, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text.replace(old, new))
+    return path
+
+
+# the packages whose files PyInstaller packs into the program, each with its own licence (Qt's is below)
+LICENSED_PACKAGES = ("numpy", "scipy", "pyqtgraph", "colorama", "charset-normalizer", "typing_extensions")
+
+
+def write_licences():
+    """build/work/open_source_licences.txt, installed as docs/open_source_licences.txt: the licence of
+    every open-source part in the program. Qt's (GNU LGPL version 3) must come with every copy,
+    together with the GPL it builds on and the place where Qt's source code is."""
+    from importlib import metadata
+    from PySide6 import QtCore
+
+    def read(path):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+
+    parts = [(f"Qt {QtCore.qVersion()} and PySide6 {metadata.version('PySide6')}", (
+        "Copyright (C) The Qt Company Ltd. and other contributors.\n"
+        f"{APP_NAME} uses Qt, and Qt for Python (PySide6 and shiboken6), under the GNU Lesser General Public "
+        "License (LGPL) version 3,\nunchanged and as separate files (PySide6 and shiboken6 in the program folder), "
+        "so they can be replaced by another build of the same version.\n"
+        "Source code: https://download.qt.io/ (official_releases). Parts of others inside Qt: "
+        "https://doc.qt.io/qt-6/licenses-used-in-qt.html\n\n"
+        + read(os.path.join(LICENCES, "LGPL-3.0.txt")) + "\n\n" + read(os.path.join(LICENCES, "GPL-3.0.txt"))))]
+    python = "%d.%d.%d" % sys.version_info[:3]
+    parts.append((f"Python {python}", "https://docs.python.org/3/license.html\n\n"
+                  + read(os.path.join(sys.base_prefix, "LICENSE.txt"))))
+    parts.append(("OpenSSL (part of Python)", "Copyright (C) The OpenSSL Project Authors. Apache License 2.0\n\n"
+                  + read(os.path.join(LICENCES, "Apache-2.0.txt"))))
+    for name in LICENSED_PACKAGES:
+        dist = metadata.distribution(name)
+        files = [f for f in dist.files or () if ".dist-info" in f.parts[0] and "LICEN" in f.name.upper()]
+        if not files:
+            raise BuildError(f"{name} {dist.version} brings no licence text")
+        parts.append((f"{name} {dist.version}", "\n\n".join(read(f.locate()) for f in sorted(files, key=str))))
+    line = "=" * 100
+    text = (f"Open-source parts of {APP_NAME} {VERSION}\n\n"
+            f"{APP_NAME} is made with the parts below. Each one belongs to its own authors and keeps its own licence;\n"
+            f"the copyright of {APP_NAME} covers only {APP_NAME} itself.\n\n"
+            + "\n".join(f"  - {title}" for title, _ in parts) + "\n")
+    for title, body in parts:
+        text += f"\n\n{line}\n{title}\n{line}\n\n{body}\n"
+    path = os.path.join(WORK, "open_source_licences.txt")
+    os.makedirs(WORK, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path
+
+
+# Qt modules that are only under the GPL (doc.qt.io/qt-6/licensing.html), as they appear in file names
+GPL_ONLY_QT = ("virtualkeyboard", "canvaspainter", "coap", "graphs", "grpc", "httpserver", "lottie", "mqtt",
+               "networkauth", "qmlcompiler", "quick3d", "quicktimeline", "waylandcompositor")
+
+
+def drop_gpl_only_parts(folder):
+    """Takes Qt's on-screen keyboard out of the built program: PyInstaller packs it as an input plugin,
+    SeismoVerse does not use it, and it is only under the GPL. BuildError when another such part is there."""
+    for path in glob.glob(os.path.join(folder, "**", "*.dll"), recursive=True):
+        name = os.path.basename(path)
+        found = [part for part in GPL_ONLY_QT if name.lower().startswith("qt") and part in name.lower()]
+        if found == ["virtualkeyboard"]:
+            os.remove(path)
+            print(f"left out (GPL only, not used): {name}")
+        elif found:
+            raise BuildError(f"{name} is only under the GPL: leave it out of the program")
 
 
 def check_version():
@@ -184,10 +271,11 @@ def pyinstaller(clean, e):
         raise BuildError("PyInstaller is missing: python -m pip install -r requirements-dev.txt") from None
     # --specpath build: PyInstaller reads relative paths from the spec folder, so all are absolute
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
-           "--name", APP_NAME, "--icon", ICON, "--version-file", VERSION_FILE,
+           "--name", APP_NAME, "--icon", ICON, "--version-file", write_version_file(e),
            "--paths", SRC, "--workpath", WORK, "--distpath", DIST, "--specpath", BUILD, "--noupx",
            "--add-data", f"{os.path.join(ROOT, 'assets')}{os.pathsep}assets",
            "--add-data", f"{os.path.join(ROOT, 'docs', 'user_guide.md')}{os.pathsep}docs",
+           "--add-data", f"{write_licences()}{os.pathsep}docs",
            "--collect-data", "pyqtgraph"]
     if clean:
         cmd.append("--clean")
@@ -199,6 +287,7 @@ def pyinstaller(clean, e):
     run(cmd)
     if not os.path.isfile(EXE):
         raise BuildError(f"PyInstaller finished but {EXE} is missing")
+    drop_gpl_only_parts(APP_DIR)
     # the exe must at least start and run its command line (catches a missing hidden import);
     # it has no console, so the answer comes back through --output
     out = version_check_path(e)
@@ -227,7 +316,8 @@ def find_iscc():
 def installer(e):
     started = time.time()
     setup = setup_path(e)
-    run([find_iscc(), "/Q", f"/DAppVer={VERSION}", f"/DSetupName={os.path.splitext(edition.setup_asset(e))[0]}", ISS])
+    run([find_iscc(), "/Q", f"/DAppVer={VERSION}", f"/DSetupName={os.path.splitext(edition.setup_asset(e))[0]}",
+         f"/DCopyright={edition.copyright_line(e) or NO_OWNER_COPYRIGHT}", ISS])
     if not os.path.isfile(setup) or os.path.getmtime(setup) < started - 2:
         raise BuildError(f"Inno Setup finished but {setup} was not written")
     return setup

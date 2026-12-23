@@ -69,6 +69,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGraphicsGridLayout
                                QVBoxLayout, QWidget)
 
 from ..core import dsp
+from ..core.history import merged
 from . import theme
 from .trace_cache import TraceCache, bin_size
 from .filter_dialog import (SAVED_PREFIX, FilterDesignDialog, delete_filter, filter_catalogue, filter_label,
@@ -2273,6 +2274,11 @@ class WaveformView(QWidget):
         if not summary and history is not None and (hub_first is None or t0 < hub_first):
             older, pending = history.segments(sid, t0 - pre, min(t1, hub_first) if hub_first else t1)
             tr.pending = pending
+            if hub_first and segs and segs[0][0] < hub_first - 1e-3:
+                # pieces of the buffer from before that (holes filled after a restart): with the
+                # recordings, no sample twice
+                older = merged(older + [s for s in segs if s[0] < hub_first - 1e-3])
+                segs = [s for s in segs if s[0] >= hub_first - 1e-3]
             n_older = len(older)
             segs = older + list(segs)          # the recordings before the live buffer
         bins = None

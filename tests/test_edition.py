@@ -16,6 +16,8 @@ SRC = os.path.join(ROOT, "src")
 def test_editions():
     assert set(edition.EDITIONS) == {"main", "arnab"}
     assert edition.EDITIONS["arnab"].owner == "Arnab Kole" and edition.EDITIONS["main"].owner == ""
+    assert edition.EDITIONS["arnab"].emails == ("arnabkole91@gmail.com", "initiativea06@gmail.com")
+    assert edition.EDITIONS["main"].emails == ()
     assert edition.setup_asset(edition.EDITIONS["main"]) == "SeismoVerseSetup.exe"
     assert edition.setup_asset(edition.EDITIONS["arnab"]) == "SeismoVerseSetup-Arnab.exe"
     assert edition.version_line(edition.EDITIONS["main"]) == f"SeismoVerse {VERSION}"
@@ -38,3 +40,15 @@ def test_current_reads_the_build_module(monkeypatch):
     assert edition.current() is edition.EDITIONS["main"]
     monkeypatch.setitem(sys.modules, name, types.SimpleNamespace())
     assert edition.current() is edition.EDITIONS["main"]
+
+
+def test_copyright_names_the_owner_and_never_claims_a_registration():
+    """2.7.5: the copyright line of an edition with an owner (About, the program file, the installer).
+    The copyright is not registered, so no text may say or suggest that it is."""
+    main, arnab = edition.EDITIONS["main"], edition.EDITIONS["arnab"]
+    assert edition.copyright_line(arnab) == "Copyright \u00a9 2026 Arnab Kole. All rights reserved."
+    assert edition.copyright_line(main) == "" and edition.copyright_terms(main) == ""
+    terms = edition.copyright_terms(arnab)
+    assert "Indian Copyright Act, 1957" in terms and "without the owner's written permission" in terms
+    for word in ("regist", "\u00ae", "patent", "trademark"):
+        assert word not in (edition.copyright_line(arnab) + terms).lower(), word

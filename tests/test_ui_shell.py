@@ -1133,26 +1133,71 @@ def test_about_shows_the_name_and_version_only(window, qapp):
     assert f"version {VERSION}" in text and "SeismoVerse" in text
     assert "Live seismic data acquisition, viewing and recording" in text
     everything = " ".join(w.text() for w in about.findChildren(QLabel))
-    for gone in ("Author", "Supported", "Arnab", "Rohit", "Owner", "Open standards", "Folders",
-                 "Settings and state", "StationXML", "Guralp", "Kelunji"):
+    for gone in ("Author", "Supported", "Arnab", "Rohit", "Owner", "Email", "@", "Open standards", "Folders",
+                 "Settings and state", "StationXML", "Guralp", "Kelunji", "\u00a9", "Copyright"):
         assert gone not in everything, gone
     assert not [b for b in about.findChildren(QPushButton) if b.text() == "Open"]
     about.reject()
 
 
 def test_about_in_the_arnab_edition_shows_the_owner(window, monkeypatch):
-    """2.7.5: the Arnab edition names its owner in About (and nothing else changes)."""
+    """2.7.5: the Arnab edition names its owner in About, with the two email addresses on the lines
+    below (and nothing else changes)."""
     from seiszone import edition
     monkeypatch.setattr(edition, "current", lambda: edition.EDITIONS["arnab"])
     window.open_about()
     about = window.dialogs["about"]
     text = about.title.text()
-    assert "Owner: Arnab Kole" in text and f"version {VERSION}" in text
+    assert "<br>Owner: Arnab Kole<br>Email: arnabkole91@gmail.com<br>Email: initiativea06@gmail.com" in text and f"version {VERSION}" in text
+    assert about.title.textInteractionFlags() & Qt.TextSelectableByMouse     # the address can be copied
     assert "Live seismic data acquisition, viewing and recording" in text
     everything = " ".join(w.text() for w in about.findChildren(QLabel))
     for gone in ("Author", "Supported", "Rohit"):
         assert gone not in everything, gone
     about.reject()
+
+
+def test_about_in_the_arnab_edition_shows_the_copyright(window, monkeypatch, qapp):
+    """2.7.5: whoever opens About sees that the program is protected by copyright. Qt's licence (LGPL
+    version 3, section 4c) asks for its own copyright beside it, and where the licence texts are."""
+    from seiszone import edition
+    arnab = edition.EDITIONS["arnab"]
+    monkeypatch.setattr(edition, "current", lambda: arnab)
+    window.open_about()
+    pump(qapp, 0.2)
+    about = window.dialogs["about"]
+    text = about.notice.text()
+    assert about.notice.isVisible() and about.notice.wordWrap()
+    assert "Copyright \u00a9 2026 Arnab Kole. All rights reserved." in text
+    assert "Indian Copyright Act, 1957" in text and "written permission" in text
+    assert "The Qt Company" in text and "LGPL" in text and "Help &gt; Open-source licences" in text
+    assert "regist" not in text.lower()
+    assert about.notice.height() >= about.notice.heightForWidth(about.notice.width())      # no line is cut off
+    about.reject()
+
+
+def test_help_opens_the_open_source_licences(window, monkeypatch, tmp_path):
+    from seiszone.ui import main_window
+    helps = [a for a in window.menuBar().actions() if a.text() == "&Help"][0].menu()
+    act = [a for a in helps.actions() if a.text() == "Open-source licences"]
+    assert len(act) == 1
+    opened = []
+    monkeypatch.setattr(main_window.QDesktopServices, "openUrl",
+                        staticmethod(lambda url: opened.append(url.toLocalFile())))
+    path = tmp_path / "open_source_licences.txt"
+    path.write_text("x")
+    monkeypatch.setattr(main_window, "licences_path", lambda: str(path))
+    window.open_licences()
+    assert opened == [str(path).replace("\\", "/")]
+
+
+def test_licences_file_is_found_beside_the_program(monkeypatch, tmp_path):
+    from seiszone.ui import main_window
+    monkeypatch.setattr(main_window.sys, "_MEIPASS", str(tmp_path), raising=False)
+    (tmp_path / "docs").mkdir()
+    path = tmp_path / "docs" / "open_source_licences.txt"
+    path.write_text("x")
+    assert main_window.licences_path() == str(path)
 
 
 def test_new_pcs_get_seismoverse_folders_and_old_ones_keep_theirs(monkeypatch, tmp_path):

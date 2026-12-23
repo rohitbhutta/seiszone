@@ -154,6 +154,27 @@ def test_protocol_blocks_status_and_backfill(tmp_path):
     asyncio.run(main())
 
 
+def test_older_data_of_another_sample_rate_do_not_cost_live_samples():
+    """After a change of the sample rate the fetched older data have the old one. Every such record set the
+    channel up again, and the live samples waiting for their block were lost."""
+    hub, sent = DataHub(), []
+    srv = GcfServer(hub)
+    srv.transport, srv.clients = object(), {("127.0.0.1", 9): {"blocks": 0}}
+    srv._send = lambda packet, addr: sent.append(gcf.parse_datagram(packet))
+    live, y = records(SID, T0, 6000, seed=1)
+    live = [r for i in range(0, 6000, 130) for r in mseed.encode_records("KA", "KAND", "0J", "HNZ", 100.0, T0 + i / 100, y[i:i + 130])]
+    old, _y = records(SID, T0 - 5000, 20 * len(live) * 5, rate=20.0, seed=2)
+    for k, r in enumerate(live):
+        srv.on_record(r)
+        if k < len(old):
+            srv.on_record(old[k])
+    assert sum(len(b.samples) for b in sent if b.rate == 100) >= 5800
+    new, _y = records(SID, T0 + 60, 2000, rate=200.0, seed=3)     # the rate changes from now on: followed
+    for r in new:
+        srv.on_record(r)
+    assert sum(len(b.samples) for b in sent if b.rate == 200) >= 1600
+
+
 def test_client_timeout_and_limit(tmp_path, monkeypatch):
     srv = GcfServer(DataHub())
     sent = []
