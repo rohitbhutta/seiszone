@@ -1,0 +1,26 @@
+{
+ "version": "2.7.7",
+ "editions": {
+  "main": {
+   "owner": "",
+   "emails": [],
+   "setup": "SeismoVerseSetup.exe",
+   "activation": false,
+   "copyright": "",
+   "terms": "",
+   "suffix": ""
+  },
+  "arnab": {
+   "owner": "Arnab Kole",
+   "emails": [
+    "arnabkole91@gmail.com",
+    "initiativea06@gmail.com"
+   ],
+   "setup": "SeismoVerseSetup-Arnab.exe",
+   "activation": true,
+   "copyright": "Copyright \u00a9 2026 Arnab Kole. All rights reserved.",
+   "terms": "SeismoVerse is protected by the Indian Copyright Act, 1957, and by the copyright laws of other countries. It may not be copied, changed or passed on without the owner's written permission, except where the law allows it.",
+   "suffix": "-Arnab"
+  }
+ }
+}

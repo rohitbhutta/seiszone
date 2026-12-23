@@ -22,6 +22,7 @@ from reportlab.lib.utils import ImageReader
 CONTENT, SHOTS, ICON, OUT = sys.argv[1:5]
 data = json.load(open(CONTENT, encoding="utf-8"))
 VERSION = data["version"]
+COPYRIGHT, OWNER = data.get("copyright", ""), data.get("owner", "")     # "" in the main edition
 
 FONTS = r"C:\Windows\Fonts"
 for name, file in (("Calibri", "calibri.ttf"), ("Calibri-Bold", "calibrib.ttf"),
@@ -83,13 +84,14 @@ def footer(canv, doc):
     canv.line(2.54 * cm, 1.8 * cm, w - 2.54 * cm, 1.8 * cm)
     canv.setFont("Calibri", 9)
     canv.setFillColor(MUTED)
-    canv.drawString(2.54 * cm, 1.35 * cm, f"SeismoVerse {VERSION} - User Manual")
+    canv.drawString(2.54 * cm, 1.35 * cm, f"SeismoVerse {VERSION} - User Manual"
+                    + (f" - \u00a9 {OWNER}" if OWNER else ""))
     canv.drawRightString(w - 2.54 * cm, 1.35 * cm, f"Page {doc.page}")
     canv.restoreState()
 
 
 doc = Doc(OUT, pagesize=A4, leftMargin=2.54 * cm, rightMargin=2.54 * cm, topMargin=2.54 * cm,
-          bottomMargin=2.54 * cm, title="SeismoVerse User Manual", author="SeismoVerse",
+          bottomMargin=2.54 * cm, title="SeismoVerse User Manual", author=OWNER or "SeismoVerse",
           subject=f"SeismoVerse {VERSION} user manual")
 frame = Frame(doc.leftMargin, doc.bottomMargin, doc.width, doc.height, id="f")
 doc.addPageTemplates([PageTemplate("cover", [frame]), PageTemplate("body", [frame], onPage=footer)])
@@ -109,8 +111,10 @@ story += [Spacer(1, 3.2 * cm), Image(ICON, 4 * cm, 4 * cm), Spacer(1, 1 * cm),
           Spacer(1, 4.5 * cm)]
 centre = ParagraphStyle("c", fontName="Calibri", fontSize=12, leading=18, textColor=DARK, alignment=TA_CENTER)
 story += [Paragraph(f"Version {VERSION}", centre),
-          Paragraph('<font color="#5B6B73">December 2026</font>', centre),
-          NextPageTemplate("body"), PageBreak()]
+          Paragraph('<font color="#5B6B73">December 2026</font>', centre)]
+if COPYRIGHT:
+    story += [Spacer(1, 0.8 * cm), Paragraph(f'<font color="#5B6B73" size="10">{html.escape(COPYRIGHT)}</font>', centre)]
+story += [NextPageTemplate("body"), PageBreak()]
 # contents
 toc = TableOfContents()
 toc.levelStyles = [ParagraphStyle("toc1", fontName="Calibri-Bold", fontSize=12, leading=18, textColor=DARK,
