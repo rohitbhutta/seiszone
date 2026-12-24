@@ -316,6 +316,7 @@ STEPS([
   "the **units** (counts, m/s, m/s² or g), or the channel's scale factor.",
 ]);
 P("The colours follow the component: **Z green, N red, E sky blue**, others blue. The box of the channel under the mouse is drawn in full colour.");
+P("**Wider or narrower:** put the mouse on the right edge of this column and drag it left or right, for example to read a long site name. Double-click the edge for the standard width. Each viewer keeps its own width.");
 H2("The bar above the traces");
 TABLE(["Control", "What it does"], [
   ["**Channels**", "tick which channels this viewer shows"],
@@ -398,9 +399,11 @@ STEPS([
 ]);
 IMG("05b_record_custom.png", "Custom sample rate 150 sps: one channel sends only 100 sps, so the red note names it and Start recording stays off until the rate is lowered or the channel is unticked.", 540);
 H2("Where the files go");
-P("`<folder>\\WB.KUM\\2026-03-14\\WB.KUM.0J.HNZ_20260314_1000_1100.mseed` (one file per channel)");
-P("`<folder>\\WB.KUM\\2026-03-14\\WB.KUM_20260314_1000_1100.mseed` (one file per station)");
-P("The name holds the date and the start and end time of the file (UTC). The files are standard **miniSEED**, written exactly as the instrument sent the data. `recording_log.txt` in the folder lists starts, stops, new files, gaps and link breaks.");
+P("The folders are **Year > Month > Day > Project > Hour**:");
+P("`<folder>\\2026\\03\\14\\KUMARI\\10\\WB.KUM.0J.HNZ_20260314_1000_1100.mseed` (one file per channel)");
+P("`<folder>\\2026\\03\\14\\KUMARI\\10\\WB.KUM_20260314_1000_1100.mseed` (one file per station)");
+P("The **project** is the site name of the instrument, the one on top of its label box in the viewer. An instrument without a site name uses its station code (WB.KUM). Days and hours are **UTC**, not local time. Recordings of SeismoVerse 2.7.7 and older stay in their old folders (`<folder>\\WB.KUM\\2026-03-14`); the viewers and the export read both.");
+P("The name of the file holds the date and the start and end time of the file (UTC). The files are standard **miniSEED**, written exactly as the instrument sent the data. `recording_log.txt` in the folder lists starts, stops, new files, gaps and link breaks.");
 H2("Important");
 BULLETS([
   "**A recording runs until you stop it.** Select it and click **Stop...**. The files stay.",
