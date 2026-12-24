@@ -4,6 +4,26 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-24 - 2.7.8: recording folders by date, project and hour; channel column moved with the mouse (committed 2026-12-24)
+
+* The user: recordings must lie in Year - Month - Day - Project - Hour folders, for one file per channel and one file
+  per station; and the channel column of a viewer must move left and right with the mouse, "not too much big". Asked:
+  the project is the site name of the instrument (not the recording's name, not the station code); the mouse drags the
+  column's right edge.
+* `core/recorder.py`: `record_path`, `project_folder`, `recording_files`; days and hours in UTC like the file names.
+  The files of a station and hour stay together when its site name comes late or changes. A custom sample rate has
+  the same folders below `<rate> sps`. Old recordings are not moved: a period begun in the old folders goes on
+  there, and `core/export.py` and `core/history.py` read both. The SeedLink server's disk buffer keeps its folders.
+  Measured with 34,560 files of 40 stations: the files of a day found in 0.2 s (viewer) and 0.3 s (export).
+* `ui/record_dialog.py`: the folders with the path of now of a real channel as the example.
+* `ui/waveform_view.py`: the edge of the label column is dragged (40 to 240 pixels, at most a third of the window),
+  double-click = standard width, saved for each viewer. About 10 ms for each step of the mouse.
+* Tests: tests/test_recording_folders.py, three in tests/test_ui_viewer.py. Tests of the old folder names changed.
+  679 tests pass. Manuals and installers of both editions built, release dry run passes. The built programs recorded
+  6 hours of a pretend instrument in both file layouts: every sample there, right and once, also in an hour that an
+  older version had begun.
+* Limits: not tried with a real instrument.
+
 ## 2026-12-23 - 2.7.7: Geckos in Add source, any number on one port (committed 2026-12-23)
 
 * The user: only one of several Geckos on port 58772 seemed to connect; then: connect all of them with Add source,

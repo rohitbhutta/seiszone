@@ -1,6 +1,6 @@
 # SeismoVerse: architecture
 
-Last updated: 2026-12-23 (version 2.7.7)
+Last updated: 2026-12-24 (version 2.7.8)
 
 This is the overview. The exact contract of each module (methods, fields, file formats) is in `plan.md`,
 section 5.
@@ -44,7 +44,8 @@ flowchart LR
    or a power cut.
 2. `DataHub.add_record()` drops duplicates, numbers the packet, updates the channel's statistics and live
    buffer, and calls its listeners (the recorder and the GCF server).
-3. The recorder appends records byte for byte to files cut at fixed UTC times (15, 30 or 60 minutes). At a
+3. The recorder appends records byte for byte to files cut at fixed UTC times (15, 30 or 60 minutes), in
+   the folders year / month / day / project (the site name) / hour. At a
    custom sample rate the data is filtered and resampled down first (`core/resample.py`).
 4. The windows ask the hub for snapshots on timers (4 times a second for the main window). Older times come
    from the recordings, the packet store and a one-day summary per channel (`core/history.py`).

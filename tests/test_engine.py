@@ -257,11 +257,11 @@ def test_recording_through_engine(make_engine, remote, tmp_path):
     folder = str(tmp_path / "rec")
     rid = engine.recorder.start("engine test", folder)
     engine.add_source(seedlink_source(remote.port))
-    wait_for(lambda: len(glob.glob(os.path.join(folder, "WB.KUM", "*", "*.mseed"))) == 3, what="recording files")
-    wait_for(lambda: all(os.path.getsize(p) >= 2048 for p in glob.glob(os.path.join(folder, "WB.KUM", "*", "*.mseed"))),
+    wait_for(lambda: len(glob.glob(os.path.join(folder, "**", "*.mseed"), recursive=True)) == 3, what="recording files")
+    wait_for(lambda: all(os.path.getsize(p) >= 2048 for p in glob.glob(os.path.join(folder, "**", "*.mseed"), recursive=True)),
              what="several records per file")
     engine.recorder.stop(rid)
-    files = sorted(glob.glob(os.path.join(folder, "WB.KUM", "*", "*.mseed")))
+    files = sorted(glob.glob(os.path.join(folder, "**", "*.mseed"), recursive=True))
     assert sorted(recorder.FILE_RE.match(os.path.basename(p)).group("code") for p in files) == sorted(SIDS)
     for p in files:
         recs = mseed.read_file(p, check=True)

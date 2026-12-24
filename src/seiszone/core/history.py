@@ -288,7 +288,7 @@ class RecordedData:
         self.generation = 0                         # finished jobs (viewers look again when it moves)
         self._chunks = collections.OrderedDict()    # (sid, hour, spec key) -> (signature, result, made at)
         self._files = collections.OrderedDict()     # path -> (signature, [(start, rate, int array)])
-        self._listing = {}                          # (folder, station, day) -> (read at, [(t, path)])
+        self._listing = {}                          # what was listed -> (read at, [(start, code, path)])
         self._jobs = []                             # heap of (priority, n, key, job)
         self._queued = set()
         self._n = 0
@@ -351,34 +351,24 @@ class RecordedData:
             return []
 
     def _files_for(self, sid, t0, t1):
-        """Recording files that may hold `sid` in [t0, t1) (a cached listing of the day folders)."""
-        from .export import MAX_FILE_SPAN, _station
-        from .recorder import FILE_RE, name_time
-        import datetime as dt
-        station = _station(sid)
-        out = []
-        day = dt.datetime.fromtimestamp(t0 - MAX_FILE_SPAN, dt.timezone.utc).date()
-        last = dt.datetime.fromtimestamp(t1, dt.timezone.utc).date()
+        """Recording files that may hold `sid` in [t0, t1), from listings kept for LISTING_TTL s."""
+        from .export import MAX_FILE_SPAN
+        from .recorder import hour_files, old_day_files, recording_files, station_of
         now = time.monotonic()
-        while day <= last:
-            for folder in self._folders():
-                key = (folder, station, day.isoformat())
-                hit = self._listing.get(key)
+
+        def kept(listing):
+            def read(*what):
+                hit = self._listing.get(what)
                 if hit is None or now - hit[0] > LISTING_TTL:
-                    entries = []
-                    try:
-                        for e in os.scandir(os.path.join(folder, station, day.isoformat())):
-                            m = FILE_RE.match(e.name)
-                            if m:
-                                entries.append((name_time(m), m.group("code"), e.path))
-                    except OSError:
-                        pass
-                    hit = self._listing[key] = (now, entries)
-                for t, code, path in hit[1]:
-                    if code in (sid, station) and t0 - MAX_FILE_SPAN <= t < t1:
-                        out.append((t, path))
-            day += dt.timedelta(days=1)
-        return sorted(set(out))
+                    hit = self._listing[what] = (now, listing(*what))
+                return hit[1]
+            return read
+
+        station = station_of(sid)
+        return sorted({(t, path) for folder in self._folders()
+                       for t, code, path in recording_files(folder, station, t0 - MAX_FILE_SPAN, t1,
+                                                            kept(hour_files), kept(old_day_files))
+                       if code in (sid, station)})
 
     def _signature(self, sid, t0, t1, recent):
         """() when no file holds that span; the files with size and time when they may still

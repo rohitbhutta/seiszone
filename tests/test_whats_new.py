@@ -68,3 +68,13 @@ def test_update_hint_fits_every_edition():
     rn = whats_new.release_notes(VERSION)
     assert "Check for updates" in rn and "same name" in rn
     assert "SeismoVerseSetup" not in rn
+
+
+def test_2_7_8_carries_the_unpublished_2_7_4_to_2_7_7():
+    text = whats_new.notes("2.7.8")
+    for word in ("Year > Month > Day >", "Project > Hour", "UTC", "channel column", "58772", "before the connection",
+                 "memory card", "Start", "What's new", "copyright", "Open-source licences", "Activation"):
+        assert word in text, word
+    assert "2026\\12\\24" in text and "regist" not in text.lower()
+    for name in ("Arnab", "Rohit", "Owner:", "@"):
+        assert name not in text, name

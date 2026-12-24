@@ -12,6 +12,34 @@ from . import APP_NAME, VERSION
 
 # (version, what is new in it); newest first
 ENTRIES = (
+    ("2.7.8", """\
+**Recordings in folders by date, project and hour.** Every recording is now stored as **Year > Month > Day >
+Project > Hour**, for example `2026\\12\\24\\Kumari\\10`, with one file per channel and with one file per station:
+
+- The **project** is the site name of the instrument, the one in its box in the viewer. An instrument without a
+  site name uses its station code.
+- Days and hours are **UTC**, like the times in the file names. The file names are the same as before.
+- **Older recordings stay where they are.** The viewers and the export read both. A recording that is running goes
+  on by itself: the hour already begun is finished in its old folder, the next one goes into the new folders.
+
+**The channel column of a viewer can be made wider or narrower.** Drag its right edge with the mouse, so that long
+site names can be read or the traces get more room. Double-click the edge for the standard width. Every viewer
+keeps its own width.
+
+Also new since 2.7.3 (2.7.4 to 2.7.7 were not published):
+
+- **Kelunji Geckos in Add source**: with their IP address and port **58772** (USR-W610 set to **TCP Server**), as
+  many as you like on the same port. Two Geckos with the same station name are reported.
+- **Data from before the connection**: after you add an instrument, SeismoVerse fetches what it measured before
+  that, up to one day back, the newest minutes first; from its SeedLink server, from the **memory card** of Güralp
+  units with a web page, or from a GCF server that numbers its blocks. It goes on after a broken connection.
+- **Sources panel**: the **Listen** button is now called **Start** (**Start / Stop / Remove**).
+- **Help > What's new** shows what changed in each version, and **Help > Check for updates...** shows what is new in
+  an update before you install it.
+- **About** shows the owner of this copy, the email addresses and the copyright, when it has an owner.
+- **Help > Open-source licences** shows the licences of the open-source parts.
+- **Activation**: some copies ask for an activation file at the first start. It needs no internet.
+"""),
     ("2.7.7", """\
 **Kelunji Geckos in Add source.** A Gecko can now be added like any other instrument, with its IP address and
 port:

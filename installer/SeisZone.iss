@@ -17,7 +17,7 @@
 ; by setup or uninstall (they keep the folder name SeisZone).
 
 #ifndef AppVer
-  #define AppVer "2.7.7"
+  #define AppVer "2.7.8"
 #endif
 ; the installer's file name: build.py gives each edition's (/DSetupName=SeismoVerseSetup-Arnab, 2.7.5)
 #ifndef SetupName

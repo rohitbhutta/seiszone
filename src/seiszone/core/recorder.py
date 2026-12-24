@@ -1,12 +1,17 @@
 """Continuous recordings: every record a recording wants is appended, byte for byte, to a
 miniSEED file of a fixed, clock-aligned period (15, 30 or 60 minutes, UTC):
 
-    <folder>/<NET.STA>/<YYYY-MM-DD>/<NET.STA.LOC.CHA>_<YYYYMMDD>_<HHMM>_<HHMM>.mseed   layout "channel"
-    <folder>/<NET.STA>/<YYYY-MM-DD>/<NET.STA>_<YYYYMMDD>_<HHMM>_<HHMM>.mseed          layout "station"
+    <folder>/<YYYY>/<MM>/<DD>/<project>/<HH>/<NET.STA.LOC.CHA>_<YYYYMMDD>_<HHMM>_<HHMM>.mseed   layout "channel"
+    <folder>/<YYYY>/<MM>/<DD>/<project>/<HH>/<NET.STA>_<YYYYMMDD>_<HHMM>_<HHMM>.mseed          layout "station"
 
-e.g. KA.KAND.9J.MNE_20261110_1600_1700.mseed: the date, the start and the end time (UTC) of the
-file's period (the last period of a day ends at 2400). Files of SeisZone 1.7 and older are
-named <code>__<YYYYMMDDTHHMMSSZ>.mseed; they are still read, and a period that already has such
+e.g. 2026/11/10/Kangsabati/16/KA.KAND.9J.MNE_20261110_1600_1700.mseed: the date, the start and the
+end time (UTC) of the file's period (the last period of a day ends at 2400), in the folder of the
+hour the period begins in. <project> is the station's site name (project_folder), or NET.STA
+without one; all files of a station and hour are in one project folder, also when the name comes
+or changes in between.
+
+Up to 2.7.7 the folders were <NET.STA>/<YYYY-MM-DD>/ (file_path), and SeisZone 1.7 and older named
+the files <code>__<YYYYMMDDTHHMMSSZ>.mseed. Both are still read, and a period that already has such
 a file goes on in it (an upgrade in the middle of an hour does not split the hour).
 
 The period is chosen by each record's start time, so records that arrive late (SeedLink
@@ -81,6 +86,11 @@ DISK_WARN_BYTES = 5 * 1024 ** 3
 DISK_WARN_FRACTION = 0.05
 TICK = 5.0
 UTC = dt.timezone.utc
+HOURS_KNOWN = 500                  # hours whose project folders are kept in memory
+PROJECT_MAX = 50                   # characters of a project folder's name at most
+GECKO_TAIL = re.compile(r"(?:^|\s+-\s+)Kelunji Gecko(?: [0-9A-F]{8})?$")    # what gecko.py adds to a site name
+NOT_IN_NAMES = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')                  # not allowed in a Windows file name
+DEVICE_NAMES = re.compile(r"(?:CON|PRN|AUX|NUL|COM\d|LPT\d)(?:\..*)?$", re.I)     # reserved by Windows
 RESAMPLE_PIECES = 4                # runs of one channel resampled at once (live + backfill)
 RESAMPLE_IDLE = 60.0               # s: a run not continued this long (or 3 records' time) is finished
 OUT_BATCH = 1000                   # resampled samples encoded together (full 512-byte records)
@@ -176,11 +186,40 @@ def legacy_name(code, p0):
     return f"{code}__{dt.datetime.fromtimestamp(p0, UTC):%Y%m%dT%H%M%S}Z.mseed"
 
 
-def file_path(folder, sid, t, minutes, layout, legacy=False):
-    """Path of the recording file that holds a record of channel `sid` starting at t (legacy:
-    the name SeisZone 1.7 and older used)."""
+def station_of(sid):
+    return ".".join(sid.split(".")[:2])
+
+
+def project_folder(site, station):
+    """The project folder of a station: its site name as a folder name Windows accepts, or
+    `station` (NET.STA) when it has none."""
+    name = " ".join(NOT_IN_NAMES.sub(" ", GECKO_TAIL.sub("", str(site or "").strip())).split())
+    name = name[:PROJECT_MAX].strip(" .")
+    return name + "_" if DEVICE_NAMES.match(name) else name or station
+
+
+def day_folder(folder, t):
+    """<folder>/<YYYY>/<MM>/<DD> of the UTC day of t."""
+    d = dt.datetime.fromtimestamp(t, UTC)
+    return os.path.join(folder, f"{d:%Y}", f"{d:%m}", f"{d:%d}")
+
+
+def record_path(folder, sid, t, minutes, layout, site=""):
+    """Path of the recording file that holds a record of channel `sid` starting at t; site: the
+    station's site name, which gives the project folder."""
     p0 = period_start(t, minutes)
-    station = ".".join(sid.split(".")[:2])
+    station = station_of(sid)
+    return os.path.join(day_folder(folder, p0), project_folder(site, station),
+                        f"{dt.datetime.fromtimestamp(p0, UTC):%H}",
+                        file_name(sid if layout == "channel" else station, p0, minutes))
+
+
+def file_path(folder, sid, t, minutes, layout, legacy=False):
+    """The path of record_path() in the folders of 2.7.7 and older, <NET.STA>/<YYYY-MM-DD>/, which
+    the SeedLink server's disk buffer (packet_store) keeps (legacy: with the name SeisZone 1.7
+    and older used)."""
+    p0 = period_start(t, minutes)
+    station = station_of(sid)
     code = sid if layout == "channel" else station
     name = legacy_name(code, p0) if legacy else file_name(code, p0, minutes)
     return os.path.join(folder, station, dt.datetime.fromtimestamp(p0, UTC).strftime("%Y-%m-%d"), name)
@@ -196,6 +235,47 @@ def name_time(m):
     if m.group("stamp"):
         return stamp_time(m.group("stamp"))
     return dt.datetime.strptime(m.group("day") + m.group("hm"), "%Y%m%d%H%M").replace(tzinfo=UTC).timestamp()
+
+
+def _listed(path):
+    """[(start, code, path)] of the recording files directly in a folder ([] when there is none)."""
+    try:
+        with os.scandir(path) as entries:
+            return [(name_time(m), m.group("code"), e.path) for e in entries for m in [FILE_RE.match(e.name)] if m]
+    except OSError:
+        return []
+
+
+def hour_files(folder, t):
+    """[(start, code, path)] of every recording file of the UTC hour of t, all projects and stations."""
+    day = day_folder(folder, t)
+    try:
+        with os.scandir(day) as entries:
+            projects = [e.path for e in entries if e.is_dir()]
+    except OSError:
+        return []
+    hour = f"{dt.datetime.fromtimestamp(t, UTC):%H}"
+    return [f for p in projects for f in _listed(os.path.join(p, hour))]
+
+
+def old_day_files(folder, station, day):
+    """[(start, code, path)] of a station's files of a UTC day (datetime.date) in the folders of
+    2.7.7 and older."""
+    return _listed(os.path.join(folder, station, day.isoformat()))
+
+
+def recording_files(folder, station, t0, t1, by_hour=hour_files, by_day=old_day_files):
+    """[(start, code, path)] of the files of a station whose period begins in [t0, t1), in the
+    folders of every version. Only the days and hours of that span are looked at, so years of
+    recordings do not slow this down. by_hour / by_day: the listings, e.g. from a cache."""
+    out = []
+    day = dt.datetime.fromtimestamp(t0, UTC).date()
+    while day <= dt.datetime.fromtimestamp(t1, UTC).date():
+        out += by_day(folder, station, day)
+        day += dt.timedelta(days=1)
+    for hour in range(period_start(t0, 60), int(np.ceil(t1)), 3600):
+        out += by_hour(folder, hour)
+    return [f for f in out if t0 <= f[0] < t1 and (f[1] == station or f[1].startswith(station + "."))]
 
 
 def _both_times(t):
@@ -265,19 +345,6 @@ class _Session:
             return None                  # written as it came (never raised; nothing absurd resampled)
         return self.custom
 
-    def path_for(self, rec):
-        key = (rec.sid, period_start(rec.start, self.file_minutes))
-        path = self.paths.get(key)
-        if path is None:
-            if len(self.paths) > 2000:
-                self.paths.clear()
-            path = file_path(self.folder, rec.sid, rec.start, self.file_minutes, self.layout)
-            old = file_path(self.folder, rec.sid, rec.start, self.file_minutes, self.layout, legacy=True)
-            if not os.path.exists(path) and os.path.exists(old):
-                path = old   # this period was begun by SeisZone 1.7 or older: it goes on in that file
-            self.paths[key] = path
-        return path
-
     def saved(self):
         return {k: getattr(self, k) for k in self.SAVED}
 
@@ -334,6 +401,7 @@ class RecordingManager:
         self._unreadable = []         # state entries that are not understood: saved back unchanged
         self._seen_paths = set()      # files this run has appended to (or created)
         self._existing = {}           # path -> record keys already in a file that existed before
+        self._projects = collections.OrderedDict()   # (folder, hour) -> {station: its project folder}
         self._covered = {}            # (folder, sid, rate) -> [[a, b)] resampled sample indices written
         for d in state.get("recordings", []) or []:
             try:
@@ -405,6 +473,7 @@ class RecordingManager:
             self._rec_log(s, "  layout     : " + ("one file per channel" if layout == "channel"
                                                    else "one file per station (all its channels)"))
             self._rec_log(s, f"  folder     : {folder}")
+            self._rec_log(s, "  folders    : year / month / day / project (site name) / hour, UTC")
             if s.custom is not None:
                 self._rec_log(s, f"  sample rate: {s.custom:g} sps - faster channels low-pass filtered and "
                                  "resampled to it; a channel at this rate or slower is written as it comes")
@@ -511,7 +580,7 @@ class RecordingManager:
         out_rate = s.out_rate(rec.rate)
         path = None
         if out_rate is None:
-            path = s.path_for(rec)
+            path = self._path(s, sid, rec.start)
             if self._already_in(path, rec):   # resent after a crash: in the file already
                 if rec.end > s.last_end.get(sid, rec.end - 1):
                     s.last_end[sid] = rec.end
@@ -539,6 +608,36 @@ class RecordingManager:
         written.add(path)
         self._write(s, [(path, rec.raw)], now)
 
+    def _path(self, s, sid, t):
+        """The file of recording s for a record of channel sid starting at t (kept per period)."""
+        p0 = period_start(t, s.file_minutes)
+        path = s.paths.get((sid, p0))
+        if path is None:
+            if len(s.paths) > 2000:
+                s.paths.clear()
+            old = [file_path(s.folder, sid, p0, s.file_minutes, s.layout, legacy) for legacy in (False, True)]
+            path = next((p for p in old if os.path.exists(p)), None)    # begun by an older version: goes on there
+            if path is None:
+                path = record_path(s.folder, sid, p0, s.file_minutes, s.layout, self._project(s.folder, sid, p0))
+            s.paths[(sid, p0)] = path
+        return path
+
+    def _project(self, folder, sid, t):
+        """The project folder of a channel's station for the hour of t: the one that holds files of
+        the station and hour already, else the one of its site name now."""
+        key = (folder, period_start(t, 60))
+        known = self._projects.get(key)
+        if known is None:
+            known = self._projects[key] = {
+                station_of(code): os.path.basename(os.path.dirname(os.path.dirname(path)))
+                for _t, code, path in hour_files(folder, t)}
+            while len(self._projects) > HOURS_KNOWN:
+                self._projects.popitem(last=False)
+        station = station_of(sid)
+        if station not in known:
+            known[station] = project_folder(self.hub.description(station), station)
+        return known[station]
+
     # ------------------------------------------------------------------ custom sample rate
     def _resample(self, s, rec, rate, now):
         """Feed a record to the run of its channel it continues (or a new run: a gap, older data
@@ -562,7 +661,7 @@ class RecordingManager:
                 if sid not in s.noted:
                     s.noted.add(sid)
                     self._rec_log(s, f"{sid}: {e}; written at its own rate")
-                path = s.path_for(rec)
+                path = self._path(s, sid, rec.start)
                 self._write(s, [(path, rec.raw)], now)
                 return
             s.pieces.setdefault(sid, []).append(piece)
@@ -646,7 +745,7 @@ class RecordingManager:
         items, pos = [], k
         for raw in recs:
             ns = int.from_bytes(raw[30:32], "big")
-            items.append((file_path(s.folder, sid, pos / rate, s.file_minutes, s.layout), raw))
+            items.append((self._path(s, sid, pos / rate), raw))
             pos += ns
         s.out_seq[sid] = seq + len(recs)
         s.out_end[sid] = max(s.out_end.get(sid, 0.0), pos / rate)

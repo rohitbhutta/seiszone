@@ -305,6 +305,13 @@ before SeismoVerse was started:
   filter (the note says so). The live data in memory (Settings: "Live data kept in memory")
   always has full detail.
 
+### The channel column
+
+The boxes on the left show the site name, station, channel and units of every trace. Put the mouse on the **right
+edge** of this column (the pointer becomes a double arrow) and **drag it left or right** to make the column narrower or
+wider, for example to read a long site name (2.7.8). It never takes more than a third of the window.
+**Double-click** the edge for the standard width. Each viewer keeps its own width.
+
 ### The bar above the traces
 
 * **Channels**: tick which channels this viewer shows.
@@ -484,15 +491,21 @@ Start a recording:
 Where the files go:
 
 ```
-<folder>\WB.KUM\2026-03-14\WB.KUM.0J.HNZ_20260314_1000_1100.mseed   (one file per channel)
-<folder>\WB.KUM\2026-03-14\WB.KUM_20260314_1000_1100.mseed          (one file per station)
+<folder>\2026\03\14\KUMARI\10\WB.KUM.0J.HNZ_20260314_1000_1100.mseed   (one file per channel)
+<folder>\2026\03\14\KUMARI\10\WB.KUM_20260314_1000_1100.mseed          (one file per station)
 <folder>\recording_log.txt
 ```
 
-The name holds the date, the start and the end time of the file (UTC, HHMM): the files above
+The folders are **Year \ Month \ Day \ Project \ Hour** (2.7.8), all in UTC. The project is the site name of the
+instrument, the one on top of its label box in the viewer; an instrument without a site name uses its station code
+(`WB.KUM`). Characters Windows does not allow in a folder name become a space. When the site name changes, the next
+hour goes into a folder of the new name.
+
+The name of the file holds the date, the start and the end time of the file (UTC, HHMM): the files above
 hold 10:00 to 11:00 UTC. The last file of a day ends at `2400`. Files recorded by SeismoVerse 1.7
 and older are named `WB.KUM.0J.HNZ__20260314T100000Z.mseed`; they are still found by the
-viewers and the export, and are never renamed.
+viewers and the export, and are never renamed. So are the recordings of 2.7.7 and older, which lie in
+`<folder>\WB.KUM\2026-03-14\`: they stay where they are.
 
 **When the computer was switched off or restarted while recording:** the recording goes on by
 itself when SeismoVerse starts again. For SeedLink instruments SeismoVerse asks each instrument for

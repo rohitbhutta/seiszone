@@ -14,7 +14,7 @@ import pytest
 from seiszone.config import Config
 from seiszone.core import dsp, history, mseed
 from seiszone.core.hub import DataHub
-from seiszone.core.recorder import file_path
+from seiszone.core.recorder import record_path
 
 SID = "XX.HIST.00.HHZ"
 _APP = []   # the QApplication must outlive every widget of the whole test run (never dropped)
@@ -28,7 +28,7 @@ def write_recording(folder, sid, t0, seconds, rate=RATE, values=None, minutes=60
     y = values if values is not None else (1000 * np.sin(2 * np.pi * 0.5 * np.arange(n) / rate)).astype(int)
     paths = set()
     for rec in mseed.encode_records(net, sta, loc, cha, rate, t0, y):
-        path = file_path(folder, sid, rec.start, minutes, "channel")
+        path = record_path(folder, sid, rec.start, minutes, "channel")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "ab") as fh:
             fh.write(rec.raw)

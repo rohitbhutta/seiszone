@@ -27,8 +27,12 @@ site-specific configuration are kept outside this public repository.
 * **The copyright is not registered.** The program, installer and manual say "Copyright © 2026 <owner>. All rights
   reserved." and name the Copyright Act; no text may say or suggest that it is registered until it is.
 
-## Current status — version 2.7.3 (published), 2.7.7 (built, not published)
+## Current status — version 2.7.3 (published), 2.7.8 (built, not published)
 
+* **2026-12-24 — 2.7.8: recording folders and the channel column.** Recordings go into Year / Month / Day / Project /
+  Hour (UTC; the user's choice: project = site name of the instrument), for both file layouts. Older recordings stay
+  in `NET.STA\YYYY-MM-DD` and are read together with the new ones. In a viewer the channel column is made wider or
+  narrower by dragging its right edge. Not published. **Not yet tried with a real instrument.**
 * **2026-12-23 — 2.7.7: Geckos in Add source.** A Kelunji Gecko is added with its IP address and port 58772 (its
   USR-W610 as TCP Server), any number of them on the same port; station names that are used twice are reported.
   Geckos that call this PC work as before. Not published. **Not yet tried with a real Gecko**: test
@@ -40,8 +44,8 @@ site-specific configuration are kept outside this public repository.
 * **2026-12-23 — 2.7.5 (went into 2.7.6), not published.** New: the Arnab edition (own installer, owner, emails
   and copyright in About, activation file per PC), Start instead of Listen, Help > What's new, Help > Open-source
   licences. User manuals for both editions: `docs/manual/`. The user tested activation on a second PC.
-  Waiting: the public key of the second Keygen server, then publish when the user asks. 2.7.5 to 2.7.7 are on
-  GitHub in the branch `feature/arnab-edition` (2026-12-23), not merged into `main`.
+  Waiting: the public key of the second Keygen server, then publish when the user asks. 2.7.5 to 2.7.8 are on
+  GitHub in the branch `feature/arnab-edition` (2026-12-24), not merged into `main`.
 
 * **2026-12-16 — 2.7.3 PUBLISHED; available on any computer.**
   * Source + manuals: this repository's `main` is at 2.7.3 (tag **v2.7.3**) — the full app source, the user manual

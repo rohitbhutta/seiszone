@@ -757,6 +757,15 @@ def test_record_dialog_start_and_stop(make_engine, qapp, monkeypatch, tmp_path):
     assert dlg.empty.isVisible() or not dlg.isVisible()
     assert "Free space" in dlg.disk.text()
     assert dlg.minutes.currentData() == 60 and dlg.layout_box.currentData() == "channel"
+    # the folders, with an example of an instrument that is there
+    assert "Year \\ Month \\ Day \\ Project \\ Hour" in dlg.hint.text() and "UTC" in dlg.hint.text()
+    example = [w for w in dlg.hint.text().split() if ".mseed" in w][0].replace("\u200b", "").rstrip(".")
+    y, m, d, project, hour, name = example.split("\\")
+    assert len(y + m + d + hour) == 10 and "." not in project and name.count("_") == 3
+    assert name.startswith(dlg.channel_list.item(0).data(Qt.UserRole + 1) + f"_{y}{m}{d}_{hour}00_")
+    dlg.layout_box.setCurrentIndex(dlg.layout_box.findData("station"))
+    assert f"\\{'.'.join(name.split('.')[:2])}_{y}{m}{d}_" in dlg.hint.text().replace("\u200b", "")
+    dlg.layout_box.setCurrentIndex(dlg.layout_box.findData("channel"))
 
     dlg.chosen_radio.setChecked(True)
     dlg._tick(False)
@@ -964,7 +973,7 @@ def test_export_dialog_offers_recorded_channels_of_an_offline_station(make_engin
     engine.config.set("recording", "folder", folder)
     t0 = int(time.time()) - 3 * 86400                 # yesterday's event, station offline now
     rec = mseed.encode_records("XX", "OFF", "", "HHZ", 100, t0, list(range(500)))[0]
-    path = recorder.file_path(folder, rec.sid, rec.start, 60, "channel")
+    path = recorder.record_path(folder, rec.sid, rec.start, 60, "channel")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as fh:
         fh.write(rec.raw)

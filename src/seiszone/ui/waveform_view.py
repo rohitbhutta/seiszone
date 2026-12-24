@@ -109,7 +109,10 @@ PAUSED_RELOAD = 2.0     # re-read a trace at least this often (backfilled data, 
 LIVE_STEP_PX = 1.0      # a live view moves when its range is at least this many pixels behind
 SENS_TTL = 30.0         # seconds a looked-up sensitivity is trusted (StationXML files may be added)
 AXIS_WIDTH = 66         # left axis width: the same on every plot so the traces line up
-PANEL_WIDTH = 86        # the label panel left of the axis (station, channel, units)
+PANEL_WIDTH = 86        # the label panel left of the axis (station, channel, units): its standard width
+PANEL_MIN, PANEL_MAX = 40, 240   # ... as narrow and as wide as the mouse can make it
+PANEL_PART = 1 / 3      # ... and never more than this part of the window
+PANEL_GRIP = 4          # pixels on each side of its right edge where the mouse takes hold of it
 TIME_AXIS_HEIGHT = 26   # the time axis under the bottom plot
 ROW_GAP = 4             # space between two plots (the hidden bottom axis of the upper one)
 MIN_ROW = 24            # pixels of a trace at least (more channels than fit: the plots scroll)
@@ -247,8 +250,17 @@ class _LanePanel(QGraphicsWidget):
         self.bold.setBold(True)
         self.entries = []            # [(lines, colour, active)]
         self.bg = QColor(0, 0, 0)
-        self.setMinimumWidth(PANEL_WIDTH)
-        self.setMaximumWidth(PANEL_WIDTH)
+        self.grip = False            # the mouse is on its right edge, or moves it
+        self.set_width(PANEL_WIDTH)
+
+    def set_width(self, px):
+        self.setMinimumWidth(px)
+        self.setMaximumWidth(px)
+
+    def set_grip(self, on):
+        if on != self.grip:
+            self.grip = on
+            self.update()
 
     def set_entries(self, entries, bg):
         entries = [(tuple(lines), str(color), bool(active)) for lines, color, active in entries]
@@ -260,6 +272,8 @@ class _LanePanel(QGraphicsWidget):
     def paint(self, p, *args):
         r = self.rect()
         p.fillRect(r, self.bg)
+        if self.grip:
+            p.fillRect(QRectF(r.width() - 2, 0, 2, r.height()), QColor(theme.COLORS["accent"]))
         line_h = 13
         box_h = line_h * self.BOX_LINES + 6
         y = 2.0
@@ -413,6 +427,9 @@ class WaveformView(QWidget):
         self._overlap = bool(st.get("overlap", False))   # a loud trace may draw over its neighbours
         self._captions = bool(st.get("captions", True))  # the eye: the details line above each trace
         self._drag_selects = bool(st.get("drag_selects", True))   # a plain drag selects (Shift+drag pans)
+        self._panel_w = self._clamp_panel(st.get("panel"))   # width of the channel column (moved with the mouse)
+        self._panel_grab = None    # its edge is being moved: where on the edge the mouse took it
+        self._panel_grip = False   # the mouse is on its edge
         self._row_px = 100.0       # data height of one row in pixels (_fit_rows)
         self._demean = bool(st.get("demean", v.get("demean", True)))
         self._gain = self._clamp_gain(st.get("gain", 1.0))
@@ -717,6 +734,7 @@ class WaveformView(QWidget):
         curve = pg.PlotDataItem([], [], connect="finite")
         vb.addItem(curve)
         panel = _LanePanel(self._font)
+        panel.set_width(self._panel_shown())
         self.grid.addItem(panel, 3 * row, 0)
         self.grid.addItem(left, 3 * row, 1)
         self.grid.addItem(vb, 3 * row, 2)
@@ -842,6 +860,85 @@ class WaveformView(QWidget):
         w, h = max(1, width), max(1, height, math.ceil(need))
         if (self.glw.width(), self.glw.height()) != (w, h):
             self.glw.setFixedSize(w, h)
+        self._fit_panels()
+
+    # --- the channel column: its right edge is moved with the mouse ------------------------
+    @staticmethod
+    def _clamp_panel(px):
+        try:
+            return int(min(PANEL_MAX, max(PANEL_MIN, float(px))))
+        except (TypeError, ValueError):       # nothing saved, or nonsense (also "not a number")
+            return PANEL_WIDTH
+
+    def panel_width(self):
+        """The width chosen for the channel column (a small window shows less: _panel_shown)."""
+        return self._panel_w
+
+    def set_panel_width(self, px, save=True):
+        self._panel_w = self._clamp_panel(px)
+        if self._fit_panels():
+            self._version += 1                # the plots got wider or narrower: decimate again
+            QTimer.singleShot(0, self._width_changed)
+            self._reload.start()              # ... as soon as the mouse rests
+        if save:
+            self.changed.emit()
+
+    def _panel_shown(self):
+        return int(max(PANEL_MIN, min(self._panel_w, self.glw.width() * PANEL_PART)))
+
+    def _fit_panels(self):
+        px, moved = self._panel_shown(), False
+        for tr in self._traces:
+            if tr.panel.maximumWidth() != px:
+                tr.panel.set_width(px)
+                moved = True
+        if moved:
+            self.grid.activate()              # the plots' new width is needed at once
+        return moved
+
+    def _panel_edge(self):
+        """The right edge of the channel column, in pixels of the plots' viewport."""
+        return self.glw.mapFromScene(self._traces[0].panel.sceneBoundingRect().topRight()).x()
+
+    def _show_grip(self, on):
+        if on != self._panel_grip:
+            self._panel_grip = on
+            vp = self.glw.viewport()
+            vp.setCursor(Qt.SplitHCursor) if on else vp.unsetCursor()
+        for tr in self._traces:
+            tr.panel.set_grip(on)
+
+    def _panel_mouse(self, ev):
+        """Mouse events on the edge of the channel column: True when the edge took the event."""
+        t = ev.type()
+        if t == QEvent.Leave:
+            if self._panel_grab is None:
+                self._show_grip(False)
+            return False
+        if t not in (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonDblClick,
+                     QEvent.MouseButtonRelease) or not self._traces:
+            return False
+        x = ev.position().x()
+        if self._panel_grab is not None:
+            if t == QEvent.MouseMove and ev.buttons() & Qt.LeftButton:
+                left = self._panel_edge() - self._panel_shown()
+                self.set_panel_width(x - self._panel_grab - left, save=False)
+            else:                                 # let go (or the release went somewhere else)
+                self._panel_grab = None
+                self._show_grip(abs(x - self._panel_edge()) <= PANEL_GRIP)
+                self.changed.emit()
+            return True
+        on = abs(x - self._panel_edge()) <= PANEL_GRIP
+        if t == QEvent.MouseMove and ev.buttons() == Qt.NoButton:
+            self._show_grip(on)
+        elif on and ev.button() == Qt.LeftButton and t == QEvent.MouseButtonPress:
+            self._panel_grab = x - self._panel_edge()
+            self._show_grip(True)
+            return True
+        elif on and ev.button() == Qt.LeftButton and t == QEvent.MouseButtonDblClick:
+            self.set_panel_width(PANEL_WIDTH)
+            return True
+        return False
 
     def _fit_rows(self, height=None):
         """Equal data heights for every visible trace; spectrograms, time axis and gaps keep
@@ -1068,7 +1165,7 @@ class WaveformView(QWidget):
                 "fixed": self._fixed, "demean": self._demean, "gain": self._gain, "lanes": self._lanes,
                 "overlay": self._overlay, "background": self._bg, "spec_size": self._spec_size,
                 "cpp": self._cpp, "clean": self._clean, "overlap": self._overlap, "captions": self._captions,
-                "drag_selects": self._drag_selects, "traces": traces}
+                "drag_selects": self._drag_selects, "panel": self._panel_w, "traces": traces}
 
     # ------------------------------------------------------------------------------------
     # whole-window settings
@@ -2142,6 +2239,9 @@ class WaveformView(QWidget):
             if sid:
                 self._hovered = sid
             self._color_traces()
+        if self._panel_grip:
+            self.hoverChanged.emit("Drag to make the channel column wider or narrower. Double-click: standard width")
+            return
         if tr is None:
             self.hoverChanged.emit("")
             return
@@ -2610,6 +2710,9 @@ class WaveformView(QWidget):
     # ------------------------------------------------------------------------------------
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if obj is self.glw.viewport() and self._panel_mouse(ev):
+            self._touched = time.monotonic()
+            return True
         if obj is self.glw and t == QEvent.Resize:
             self._fit_rows(ev.size().height() - 2 * self.glw.frameWidth())
             self._version += 1   # more / fewer pixels: decimate again

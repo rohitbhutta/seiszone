@@ -23,7 +23,7 @@ import struct
 import numpy as np
 
 from . import mseed
-from .recorder import FILE_RE, name_time
+from .recorder import hour_files, old_day_files, period_start, recording_files
 
 UTC = dt.timezone.utc
 MAX_FILE_SPAN = 2 * 3600.0     # s: a recording file may hold records starting this long before t0
@@ -47,30 +47,16 @@ def _station(sid):
 
 
 def find_files(folders, sid, t0, t1, lookback=MAX_FILE_SPAN):
-    """Recording files of the folders that may hold `sid` data in [t0, t1) (files starting up
-    to `lookback` s before t0): only the day folders touching that span are listed, so years
-    of recordings do not slow this down."""
+    """[(start, path)]: recording files of the folders that may hold `sid` data in [t0, t1) (files
+    starting up to `lookback` s before t0)."""
     station = _station(sid)
     out, seen = [], set()
-    day = dt.datetime.fromtimestamp(t0 - lookback, UTC).date()
-    last = dt.datetime.fromtimestamp(t1, UTC).date()
-    while day <= last:
-        for folder in folders:
-            path = os.path.join(folder, station, day.isoformat())
-            try:
-                entries = list(os.scandir(path))
-            except OSError:
-                continue
-            for e in entries:
-                m = FILE_RE.match(e.name)
-                if not m or m.group("code") not in (sid, station):
-                    continue
-                t = name_time(m)
-                key = os.path.normcase(os.path.realpath(e.path))
-                if t0 - lookback <= t < t1 and key not in seen:
-                    seen.add(key)
-                    out.append((t, e.path))
-        day += dt.timedelta(days=1)
+    for folder in folders:
+        for t, code, path in recording_files(folder, station, t0 - lookback, t1):
+            key = os.path.normcase(os.path.realpath(path))
+            if code in (sid, station) and key not in seen:
+                seen.add(key)
+                out.append((t, path))
     out.sort()
     return out
 
@@ -99,33 +85,27 @@ def recorded_sids(folders, t0, t1):
     """Channel ids the recording folders hold files of for the window [t0, t1) (both layouts:
     the records of a station file are read for their channel ids)."""
     out = set()
-    first = dt.datetime.fromtimestamp(t0 - MAX_FILE_SPAN, UTC).date()
-    last = dt.datetime.fromtimestamp(t1, UTC).date()
+    begin = t0 - MAX_FILE_SPAN
+    first = dt.datetime.fromtimestamp(begin, UTC).date()
+    days = [first + dt.timedelta(days=k) for k in range((dt.datetime.fromtimestamp(t1, UTC).date() - first).days + 1)]
     for folder in dict.fromkeys(f for f in folders or [] if f):
         try:
             stations = [e.name for e in os.scandir(folder) if e.is_dir() and e.name.count(".") == 1]
         except OSError:
             continue
-        for station in stations:
-            day = first
-            while day <= last:
+        files = [f for station in stations for day in days for f in old_day_files(folder, station, day)]
+        for hour in range(period_start(begin, 60), math.ceil(t1), 3600):
+            files += hour_files(folder, hour)
+        for t, code, path in files:
+            if not begin <= t < t1:
+                continue
+            if code.count(".") == 3:
+                out.add(code)
+            elif code.count(".") == 1:
                 try:
-                    entries = list(os.scandir(os.path.join(folder, station, day.isoformat())))
+                    out.update(r.sid for r in mseed.read_file(path))
                 except OSError:
-                    entries = []
-                for e in entries:
-                    m = FILE_RE.match(e.name)
-                    if not m or not t0 - MAX_FILE_SPAN <= name_time(m) < t1:
-                        continue
-                    code = m.group("code")
-                    if code.count(".") == 3:
-                        out.add(code)
-                    elif code == station:
-                        try:
-                            out.update(r.sid for r in mseed.read_file(e.path))
-                        except OSError:
-                            pass
-                day += dt.timedelta(days=1)
+                    pass
     return sorted(out)
 
 

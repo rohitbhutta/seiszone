@@ -291,8 +291,14 @@ epoch covering t), `channels(net, sta)`. ElementTree only (no ObsPy).
 layout="channel"|"station") -> id`, `stop(id)`, `sessions() -> [dict id name folder sids
 file_minutes layout started stopped state files bytes last_write last_error]`,
 `flush()`, `close()`, `disk_status(folder) -> (free_bytes, warning_text|None)`.
-Files: `<folder>/<NET.STA>/<YYYY-MM-DD>/<NET.STA.LOC.CHA>_<YYYYMMDD>_<HHMM>_<HHMM>.mseed` (layout
-channel) or `<NET.STA>_<...>.mseed` (layout station) - date, start and end of the period, UTC,
+Files: `<folder>/<YYYY>/<MM>/<DD>/<project>/<HH>/<NET.STA.LOC.CHA>_<YYYYMMDD>_<HHMM>_<HHMM>.mseed` (layout
+channel) or `<NET.STA>_<...>.mseed` (layout station), folders since 2.7.8: the UTC day and hour the period begins in,
+`<project>` = `project_folder(site, station)`: the site name (`hub.descriptions`, without "Kelunji Gecko <serial>"),
+made a valid Windows name of at most `PROJECT_MAX` = 50 characters, or NET.STA. A station's files of one hour stay in one
+project folder (`_project`: the one that has files of it already, else the name of now). 2.7.7 and older:
+`<folder>/<NET.STA>/<YYYY-MM-DD>/` (`file_path`, still the form of the SeedLink server's disk buffer), still read, and
+a period begun there goes on there. Reading: `recording_files(folder, station, t0, t1)` lists both forms
+(`hour_files`, `old_day_files`), used by the export and the viewers. The names: date, start and end of the period, UTC,
 the last of a day ending at 2400 (1.8; 1.7 and older: `<code>__<YYYYMMDDTHHMMSSZ>.mseed`, still
 read, and a period begun under that name goes on in that file); the period (15/30/60 min, aligned to the
 clock, UTC) is chosen by each record's start time; the raw record bytes are appended unchanged
@@ -428,6 +434,10 @@ Orientation, Strong motion, Sinewave / Step / Broadband Noise Calibration, Exter
 selected channels (`_pick`; orientation / calibration add their stations' other channels,
 `_with_station`; a Ctrl pair = calibration signal, then sensor output). Keys: Up/Down amplitude, Left/Right window, Ctrl+Left/Right scroll, Home, 1,
 Ctrl+1, Pause/Space, F, Ctrl+F, N, Z, +/-, Ctrl +/-, F5, Ctrl+Shift+P print, Ctrl+W close.
+
+The label column (2.7.8): `panel_width()` / `set_panel_width(px)`, state `panel`, `PANEL_MIN` 40 - `PANEL_MAX` 240 px,
+shown at most a third of the window (`_panel_shown`). Its right edge (`PANEL_GRIP` px each side) is dragged with the
+left button, double-click = `PANEL_WIDTH` 86; `_panel_mouse` takes those events before the plots do.
 
 `WaveformView(engine, config, parent=None, state=None)` settings: window (`WINDOWS` 10 s - 60
 min), `filter_on` / `filter` (a `filter_dialog.filter_catalogue` key: "default", the FILTERS

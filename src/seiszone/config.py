@@ -30,6 +30,7 @@ user interface warns). state.json is handled the same way (State.load_error / re
   "viewers": [{"sids": [...], "title": "", "window": 300, "filter_on": false, "filter": "default",
                "custom": null, "units": "counts", "scale": "auto", "fixed": 1000, "demean": true,
                "gain": 1, "lanes": true, "overlay": false, "background": null, "spec_size": 64,
+               "panel": 86,                      # width of the channel column, moved with the mouse
                "traces": {"WB.KUM.0J.HNZ": {"color": "#ff0000", "scale": 2, "filter": "bp1-10",
                                             "offset": null, "locked": false, "spectrogram": true}},
                "geometry": "<base64>"}],      # the viewer windows open at the last quit
