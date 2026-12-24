@@ -5,6 +5,9 @@ Publishing (installer/publish.py, on the build PC): a release "v<version>" with 
 SeismoVerseSetup.exe, SeismoVerseSetup.exe.sha256 ("<sha256 hex>  SeismoVerseSetup.exe") and
 SeismoVerseSetup.exe.sig (base64 Ed25519 signature of signed_message(version, sha256), made with
 the publisher's key, which never leaves the build PC), and the "What's new" text as notes.
+Editions (2.7.5, seiszone/edition.py): the same release has these three files for every edition
+(SeismoVerseSetup-Arnab.exe ...: asset_names); each copy takes only its own edition's, and the
+signature of another edition than main also names the edition, so it is never taken for another.
 
 Trust: an update is installed only when its signature checks with one of TRUSTED_KEYS (built
 into the program) - so a stranger who got into the GitHub account still could not make
@@ -36,13 +39,14 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from .. import APP_NAME, VERSION
+from .. import APP_NAME, VERSION, edition
 from . import ed25519
 
 log = logging.getLogger("seiszone")
 
 RELEASES_REPO = "rohitbhutta/seismoverse-releases"
 API = "https://api.github.com"
+# the main edition's release files; each edition has its own three (asset_names, 2.7.5)
 SETUP_ASSET = f"{APP_NAME}Setup.exe"
 SHA_ASSET = SETUP_ASSET + ".sha256"
 SIG_ASSET = SETUP_ASSET + ".sig"
@@ -110,15 +114,24 @@ def automatic_check_allowed(cfg_updates, now=None, frozen=None):
     return not (0 < now - last < CHECK_EVERY)
 
 
-def signed_message(version, sha256):
-    """What the publisher signs: the program, the version and the installer's SHA-256."""
-    return f"{APP_NAME} release\nversion {version}\nsha256 {sha256.lower()}\n".encode("ascii")
+def asset_names(ed):
+    """(installer, checksum file, signature file) of an edition in a release (2.7.5)."""
+    setup = edition.setup_asset(ed)
+    return setup, setup + ".sha256", setup + ".sig"
 
 
-def signature_ok(version, sha256, signature, keys=None):
+def signed_message(version, sha256, edition_key="main"):
+    """What the publisher signs: the program, the version and the installer's SHA-256. Another
+    edition than main also signs its name (2.7.5), so a copy only accepts its own edition's
+    installer; the main edition's text is unchanged, so older copies keep updating."""
+    line = "" if edition_key == "main" else f"edition {edition_key}\n"
+    return f"{APP_NAME} release\n{line}version {version}\nsha256 {sha256.lower()}\n".encode("ascii")
+
+
+def signature_ok(version, sha256, signature, keys=None, edition_key=None):
     """True when signature (bytes) is the signature of this version and SHA-256 by one of the
-    trusted publisher keys."""
-    msg = signed_message(version, sha256)
+    trusted publisher keys, for this program's edition (or edition_key)."""
+    msg = signed_message(version, sha256, edition.current().key if edition_key is None else edition_key)
     for key in TRUSTED_KEYS if keys is None else keys:
         try:
             if ed25519.verify(bytes.fromhex(key), msg, signature):
@@ -165,8 +178,11 @@ def _reason(e):
     return str(r)
 
 
-def latest_release(repo=RELEASES_REPO, api=API, timeout=TIMEOUT):
-    """The newest published release (Release), or UpdateError with a message for the user."""
+def latest_release(repo=RELEASES_REPO, api=API, timeout=TIMEOUT, ed=None):
+    """The newest published release (Release) with this program's edition's installer (or ed's),
+    or UpdateError with a message for the user."""
+    ed = edition.current() if ed is None else ed
+    setup_name, sha_name, sig_name = asset_names(ed)
     url = f"{api.rstrip('/')}/repos/{repo}/releases/latest"
     try:
         with _get(url, timeout) as r:
@@ -184,11 +200,11 @@ def latest_release(repo=RELEASES_REPO, api=API, timeout=TIMEOUT):
     if version is None:
         raise UpdateError(f"The newest release ({tag or 'no name'}) has no version number.")
     assets = {a.get("name"): a for a in data.get("assets") or [] if isinstance(a, dict)}
-    setup, sha, sig = assets.get(SETUP_ASSET), assets.get(SHA_ASSET), assets.get(SIG_ASSET)
+    setup, sha, sig = assets.get(setup_name), assets.get(sha_name), assets.get(sig_name)
     if setup is None:
-        raise UpdateError(f"The newest release has no {SETUP_ASSET}.")
+        raise UpdateError(f"The newest release has no {setup_name}.")
     if sha is None:
-        raise UpdateError(f"The newest release has no checksum file ({SHA_ASSET}); it is not installed.")
+        raise UpdateError(f"The newest release has no checksum file ({sha_name}); it is not installed.")
     if sig is None:
         raise UpdateError("The newest release is not signed by the SeismoVerse publisher; it is not installed.")
     text = _small(sha, timeout, "checksum")
@@ -200,7 +216,7 @@ def latest_release(repo=RELEASES_REPO, api=API, timeout=TIMEOUT):
     except ValueError:
         signature = b""
     version_text = ".".join(str(x) for x in version)
-    if not signature_ok(version_text, m.group(1), signature):
+    if not signature_ok(version_text, m.group(1), signature, edition_key=ed.key):
         raise UpdateError("The newest release is not signed by the SeismoVerse publisher (the signature does "
                           "not match); it is not installed.")
     _check_url(setup.get("browser_download_url"))

@@ -14,7 +14,7 @@ import pytest
 from seiszone.config import Config
 from seiszone.core import dsp, history, mseed
 from seiszone.core.hub import DataHub
-from seiszone.core.recorder import file_path
+from seiszone.core.recorder import record_path
 
 SID = "XX.HIST.00.HHZ"
 _APP = []   # the QApplication must outlive every widget of the whole test run (never dropped)
@@ -28,7 +28,7 @@ def write_recording(folder, sid, t0, seconds, rate=RATE, values=None, minutes=60
     y = values if values is not None else (1000 * np.sin(2 * np.pi * 0.5 * np.arange(n) / rate)).astype(int)
     paths = set()
     for rec in mseed.encode_records(net, sta, loc, cha, rate, t0, y):
-        path = file_path(folder, sid, rec.start, minutes, "channel")
+        path = record_path(folder, sid, rec.start, minutes, "channel")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "ab") as fh:
             fh.write(rec.raw)
@@ -222,6 +222,60 @@ def test_recorded_data_full_resolution_and_filtered_chunks(tmp_path):
         rd.stop()
 
 
+def test_an_hour_read_while_its_data_were_still_coming_is_read_again(tmp_path, monkeypatch):
+    """A filtered day view showed an hour as it was when it was first drawn, for as long as
+    SeismoVerse ran: data fetched later (the backfill after connecting an instrument) stayed out."""
+    monkeypatch.setattr(history, "LISTING_TTL", 0.0)
+    monkeypatch.setattr(history, "SETTLED", 0.3)
+    monkeypatch.setattr(history, "REMAKE", 0.1)
+    folder = str(tmp_path / "rec")
+    t0 = (int(time.time()) // 3600 - 5) * 3600
+    late = {}
+    rd = history.RecordedData(lambda: [folder], lambda sid, hour: late.get((sid, hour)))
+    spec = dsp.make_spec(hp=0.1)
+
+    def count(hour):
+        res = rd.chunk(SID, hour, spec)[0]
+        return 0 if res is None else int(res["cnt"].sum())
+    try:
+        write_recording(folder, SID, t0 + 1800, 1800)            # the newer half came first
+        assert wait_for(lambda: count(t0) == 1800 * RATE)
+        write_recording(folder, SID, t0, 1800)                   # ... the older half later
+        late[(SID, t0)] = time.time()
+        assert wait_for(lambda: count(t0) == 3600 * RATE, 5)
+        assert wait_for(lambda: not rd.chunk(SID, t0, spec)[1], 5)
+        time.sleep(0.5)
+        assert wait_for(lambda: not rd.chunk(SID, t0, spec)[1], 5)       # once more when all is surely written
+        n = rd.generation
+        for _ in range(5):                                       # settled: not read again and again
+            assert not rd.chunk(SID, t0, spec)[1]
+        assert rd.generation == n
+        # an hour first drawn while it was still growing, and looked at again long after
+        monkeypatch.setattr(history, "RECENT", 10 * 3600)
+        write_recording(folder, SID, t0 + 3600, 1200)
+        assert wait_for(lambda: count(t0 + 3600) == 1200 * RATE)
+        write_recording(folder, SID, t0 + 3600 + 1200, 2400)
+        monkeypatch.setattr(history, "RECENT", 2 * 3600)
+        assert wait_for(lambda: count(t0 + 3600) == 3600 * RATE, 5)
+    finally:
+        rd.stop()
+
+
+def test_the_hub_notes_where_data_arrived_late():
+    hub = DataHub()
+    t0 = (int(time.time()) // 3600 - 5) * 3600
+    now = time.time()
+
+    def add(t):
+        for rec in mseed.encode_records("XX", "HIST", "00", "HHZ", RATE, t, np.arange(500)):
+            hub.add_record(rec, "test")
+    add(now - 10)
+    assert hub.late_arrival(SID, t0) is None
+    add(t0 + 100)
+    assert hub.late_arrival(SID, t0) == pytest.approx(time.time(), abs=2)
+    assert hub.late_arrival(SID, t0 + 3600) is None and hub.late_arrival("XX.NO.00.HHZ", t0) is None
+
+
 def test_a_viewer_draws_a_day_from_recordings_and_the_summary(tmp_path, monkeypatch):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
@@ -276,6 +330,59 @@ def test_a_viewer_draws_a_day_from_recordings_and_the_summary(tmp_path, monkeypa
         assert wait_for(lambda: (v.refresh(), app.processEvents(), not tr.pending)[-1], 30)
         v.redraw()
         assert tr.unfiltered and "without the filter" in v.note.text()
+    finally:
+        eng.history.stop()
+        v.close()
+        v.deleteLater()
+        app.processEvents()
+
+
+def test_a_hole_filled_after_a_restart_does_not_blank_the_last_hour(tmp_path):
+    """2.7.6: the piece fetched from 50 minutes ago is in the live buffer; the time after it only in the
+    summary of the last run (long view) and in the recordings (close up)."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    _APP.append(app)
+    from seiszone.ui import theme
+    from seiszone.ui.waveform_view import WaveformView
+    theme.apply(app, "dark")
+    now = int(time.time())
+
+    def feed(hub, t0, t1):
+        for rec in mseed.encode_records("XX", "HIST", "00", "HHZ", RATE, t0, 500 * np.ones(int(RATE * (t1 - t0)), int)):
+            hub.add_record(rec, "test")
+    before = DataHub()
+    feed(before, now - 3500, now - 3000)
+    feed(before, now - 2940, now - 120)
+    before.save_history(str(tmp_path / "h.npz"))
+    folder = str(tmp_path / "rec")
+    write_recording(folder, SID, now - 3100, 1000)                # (recorded: also the time of the hole)
+
+    class Engine:
+        config, responses = Config(str(tmp_path / "config.json")), None
+        hub, history = DataHub(), history.RecordedData(lambda: [folder])
+    eng = Engine()
+    eng.hub.load_history(str(tmp_path / "h.npz"))
+    feed(eng.hub, now - 120, now)
+    feed(eng.hub, now - 3000, now - 2940)
+    v = WaveformView(eng, eng.config)
+    v.resize(900, 400)
+    v.show()
+    try:
+        v.set_channels([SID])
+        tr = v._traces[0]
+
+        def drawn(t0, t1):
+            v.show_range(t0, t1)
+            assert wait_for(lambda: (v._update_traces(urgent=True), app.processEvents(), not tr.pending)[-1], 30)
+            v._update_traces(urgent=True)
+            x, y = tr.curve.getData()
+            return np.unique(np.floor(x[np.isfinite(y)] / 60)), x[np.isfinite(y)]
+        minutes, _x = drawn(now - 3480, now)
+        assert len(minutes) >= 57                                 # (it was the filled minute and the live ones)
+        _m, x = drawn(now - 3010, now - 2930)                     # close up, over the filled hole
+        assert len(x) > 1000 and np.all(np.diff(x) >= 0)          # there, and nothing twice
     finally:
         eng.history.stop()
         v.close()

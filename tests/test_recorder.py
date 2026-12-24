@@ -61,7 +61,7 @@ def test_period_files_are_byte_identical(tmp_path, minutes):
     feed(hub, recs)
     expected = collections.OrderedDict()
     for r in recs:
-        expected.setdefault(recorder.file_path(folder, sid, r.start, minutes, "channel"), []).append(r.raw)
+        expected.setdefault(recorder.record_path(folder, sid, r.start, minutes, "channel"), []).append(r.raw)
     assert all_files(folder) == sorted(os.path.relpath(p, folder) for p in expected)
     for path, raws in expected.items():
         name = os.path.basename(path)
@@ -69,10 +69,11 @@ def test_period_files_are_byte_identical(tmp_path, minutes):
         p0 = recorder.name_time(m)
         assert m.group("stamp") is None                     # the new name, not the 1.7 one
         assert p0 % (minutes * 60) == 0
-        assert os.path.basename(os.path.dirname(path)) == mseed.fmt_time(p0)[:10]
+        assert os.path.relpath(os.path.dirname(path), folder) == os.path.join(
+            *mseed.fmt_time(p0)[:10].split("-"), "WB.KUM", mseed.fmt_time(p0)[11:13])
         with open(path, "rb") as fh:
             assert fh.read() == b"".join(raws)
-    st = read(os.path.join(folder, "WB.KUM", "*", "*.mseed"))
+    st = read(os.path.join(folder, "*", "*", "*", "WB.KUM", "*", "*.mseed"))
     st.merge()
     assert len(st) == 1 and st[0].stats.sampling_rate == RATE
     assert np.array_equal(st[0].data, y)
@@ -95,8 +96,8 @@ def test_backfill_goes_into_the_older_file(tmp_path):
     new, _ = records(sid, HOUR + 20 * 60, 120, seed=2)       # 12:20-12:22
     feed(hub, new)
     feed(hub, old)
-    p_old = recorder.file_path(folder, sid, HOUR + 60, 15, "channel")
-    p_new = recorder.file_path(folder, sid, HOUR + 20 * 60, 15, "channel")
+    p_old = recorder.record_path(folder, sid, HOUR + 60, 15, "channel")
+    p_new = recorder.record_path(folder, sid, HOUR + 20 * 60, 15, "channel")
     assert p_old != p_new
     with open(p_old, "rb") as fh:
         assert fh.read() == b"".join(r.raw for r in old)
@@ -116,8 +117,8 @@ def test_channel_selection_and_station_layout(tmp_path):
     e, _ = records("WB.KUM.0J.HNE", HOUR + 10, 60, seed=3)
     for a, b, c in zip(z, n, e):
         feed(hub, [a, b, c])
-    assert all_files(one) == [os.path.join("WB.KUM", "2025-11-01", "WB.KUM.0J.HNZ_20251101_1200_1300.mseed")]
-    assert all_files(sta) == [os.path.join("WB.KUM", "2025-11-01", "WB.KUM_20251101_1200_1300.mseed")]
+    assert all_files(one) == [os.path.join("2025", "11", "01", "WB.KUM", "12", "WB.KUM.0J.HNZ_20251101_1200_1300.mseed")]
+    assert all_files(sta) == [os.path.join("2025", "11", "01", "WB.KUM", "12", "WB.KUM_20251101_1200_1300.mseed")]
     got = list(mseed.read_file(os.path.join(sta, all_files(sta)[0])))
     assert {r.sid for r in got} == {"WB.KUM.0J.HNZ", "WB.KUM.0J.HNN"}
     assert len(got) == len(z) + len(n)
@@ -138,7 +139,7 @@ def test_all_channels_includes_new_ones(tmp_path):
     b, _ = records("SS.SMR03..HHZ", HOUR + 30, 30, rate=100.0)   # a channel that appears later
     feed(hub, b)
     files = all_files(folder)
-    assert os.path.join("SS.SMR03", "2025-11-01", "SS.SMR03..HHZ_20251101_1200_1300.mseed") in files
+    assert os.path.join("2025", "11", "01", "SS.SMR03", "12", "SS.SMR03..HHZ_20251101_1200_1300.mseed") in files
     assert "SS.SMR03..HHZ: first data" in rec_log(folder)
     assert mgr.sessions()[0]["sids"] is None
     mgr.close()
@@ -155,7 +156,7 @@ def test_stop_and_nothing_deleted(tmp_path):
     feed(hub, recs[:5])
     assert mgr.stop(rid) and not mgr.stop(rid)
     feed(hub, recs[5:10])                       # after stop: not recorded
-    path = recorder.file_path(str(folder), sid, HOUR, 60, "channel")
+    path = recorder.record_path(str(folder), sid, HOUR, 60, "channel")
     size = os.path.getsize(path)
     assert size == sum(len(r.raw) for r in recs[:5])
     s = mgr.sessions()[0]
@@ -189,7 +190,7 @@ def test_restart_continues(tmp_path):
     s = mgr2.sessions()[0]
     assert s["id"] == rid and s["state"] == "recording" and s["files"] == 1
     feed(hub2, recs[10:])
-    path = recorder.file_path(folder, sid, HOUR + 5, 30, "channel")
+    path = recorder.record_path(folder, sid, HOUR + 5, 30, "channel")
     with open(path, "rb") as fh:
         assert fh.read() == b"".join(r.raw for r in recs)
     assert mgr2.sessions()[0]["files"] == 1
@@ -245,7 +246,7 @@ def test_write_error_keeps_recording(tmp_path):
     feed(hub, recs[10:])
     s = mgr.sessions()[0]
     assert s["last_error"] == "" and s["pending"] == 0
-    path = recorder.file_path(str(folder), sid, HOUR, 60, "channel")
+    path = recorder.record_path(str(folder), sid, HOUR, 60, "channel")
     with open(path, "rb") as fh:
         assert fh.read() == b"".join(r.raw for r in recs[5:])
     assert "writing works again" in rec_log(str(folder))
@@ -311,7 +312,7 @@ def test_many_waiting_records_cost_little_per_record(tmp_path):
     feed(hub, recs[:2])
     break_folder(mgr, folder)
     s = mgr._sessions[0]
-    path = recorder.file_path(str(folder), sid, HOUR, 60, "channel")
+    path = recorder.record_path(str(folder), sid, HOUR, 60, "channel")
     s.pending.extend([(path, recs[0].raw)] * 50000)     # the disk has been full for a while
     s.pending_bytes += 50000 * len(recs[0].raw)
     t = time.perf_counter()
@@ -334,7 +335,7 @@ def test_new_handle_never_evicts_itself(tmp_path, monkeypatch):
     rec = records("WB.KUM.0J.BNN", HOUR, 10, seed=9)[0][0]
     s = mgr._sessions[0]
     mgr._take(s, rec, time.time() - 18.8, set())        # PC clock stepped back 18.8 s
-    path = recorder.file_path(folder, rec.sid, rec.start, 60, "channel")
+    path = recorder.record_path(folder, rec.sid, rec.start, 60, "channel")
     with open(path, "rb") as fh:
         assert fh.read() == rec.raw
     assert not s.pending and s.last_error == "" and len(mgr._handles) == 4
@@ -342,14 +343,14 @@ def test_new_handle_never_evicts_itself(tmp_path, monkeypatch):
 
 
 def test_file_names_hold_the_date_start_and_end():
-    f = recorder.file_path
+    f = recorder.record_path
     assert os.path.basename(f("R", "KA.KAND.9J.MNE", HOUR + 5, 60, "channel")) == \
         "KA.KAND.9J.MNE_20251101_1200_1300.mseed"
     assert os.path.basename(f("R", "KA.KAND.9J.MNE", HOUR + 16 * 60, 15, "station")) == \
         "KA.KAND_20251101_1215_1230.mseed"
     last = f("R", "KA.KAND.9J.MNE", HOUR + 11 * 3600 + 50, 60, "channel")    # 23:00 - midnight
-    assert last == os.path.join("R", "KA.KAND", "2025-11-01", "KA.KAND.9J.MNE_20251101_2300_2400.mseed")
-    assert os.path.basename(f("R", "KA.KAND.9J.MNE", HOUR + 5, 60, "channel", legacy=True)) == \
+    assert last == os.path.join("R", "2025", "11", "01", "KA.KAND", "23", "KA.KAND.9J.MNE_20251101_2300_2400.mseed")
+    assert os.path.basename(recorder.file_path("R", "KA.KAND.9J.MNE", HOUR + 5, 60, "channel", legacy=True)) == \
         "KA.KAND.9J.MNE__20251101T120000Z.mseed"
     for name, code in (("KA.KAND.9J.MNE_20251101_1200_1300.mseed", "KA.KAND.9J.MNE"),
                        ("KA.KAND__20251101T120000Z.mseed", "KA.KAND"),
@@ -372,7 +373,8 @@ def test_a_period_begun_under_the_old_name_goes_on_in_that_file(tmp_path):
     mgr.start("upgrade", folder, sids=[sid])
     feed(hub, recs[3:12])                        # resent from the saved position, then new data
     feed(hub, records(sid, HOUR + 3600 + 1, 10, seed=4)[0])       # the next hour: the new name
-    assert all_files(folder) == [os.path.join("WB.KUM", "2025-11-01", "WB.KUM.0J.HNZ_20251101_1300_1400.mseed"),
+    assert all_files(folder) == [os.path.join("2025", "11", "01", "WB.KUM", "13",
+                                              "WB.KUM.0J.HNZ_20251101_1300_1400.mseed"),
                                  os.path.join("WB.KUM", "2025-11-01", "WB.KUM.0J.HNZ__20251101T120000Z.mseed")]
     with open(old, "rb") as fh:
         assert fh.read() == b"".join(r.raw for r in recs[:12])
@@ -418,7 +420,7 @@ def test_computer_off_while_recording_is_backfilled_into_the_same_files(tmp_path
     from obspy import read
     from seiszone.core import export
     assert len(export.find_files([folder], sid, HOUR + 5, HOUR + 3605)) == 5   # found by the viewers / export
-    st = read(os.path.join(folder, "WB.KUM", "*", "*.mseed"))
+    st = read(os.path.join(folder, "*", "*", "*", "WB.KUM", "*", "*.mseed"))
     st.merge()
     assert len(st) == 1 and np.array_equal(st[0].data, y)                # no gap, nothing twice
 
@@ -442,7 +444,7 @@ def test_resend_after_a_crash_is_not_appended_twice(tmp_path):
     hub2 = DataHub()
     mgr2 = RecordingManager(hub2, stale, str(tmp_path / "default"), background=False)
     feed(hub2, recs[6:20])                      # resent from the stale position, then new data
-    path = recorder.file_path(folder, sid, HOUR + 5, 60, "channel")
+    path = recorder.record_path(folder, sid, HOUR + 5, 60, "channel")
     with open(path, "rb") as fh:
         assert fh.read() == b"".join(r.raw for r in recs[:20])
     assert "GAP" not in rec_log(folder)

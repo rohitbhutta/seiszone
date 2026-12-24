@@ -216,7 +216,8 @@ class FakeGuralp:
     """Local Fortimus look-alike: web pages and a Scream UDP server sending the real blocks."""
 
     def __init__(self, fail_first_page=0):
-        for _ in range(20):  # UDP port plus a quick-closing TCP port of the same number
+        for _ in range(500):  # UDP port plus a quick-closing TCP port of the same number (Windows keeps
+            # whole blocks of TCP ports for itself, so many numbers in a row can be refused)
             self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.udp.bind(("127.0.0.1", 0))
             self.udp_port = self.udp.getsockname()[1]

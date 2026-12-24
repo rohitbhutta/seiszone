@@ -7,7 +7,9 @@ Which protocol (the user's rule, version 1.2.0):
                         lost) is GCF on 1567 tried, and the result says so.
   - 'IP:18000'       -> SeedLink only.
   - 'IP:1567'        -> GCF only (UDP, then TCP) - never switched to the unit's SeedLink server.
-  - 'IP:other port'  -> SeedLink, then GCF on that port (serial-to-TCP bridges).
+  - 'IP:58772'       -> Kelunji Gecko only (2.7.7; its USR-W610 is a TCP Server on that port).
+  - 'IP:other port'  -> SeedLink, then Gecko, then GCF on that port (serial-to-TCP bridges); on
+                        8899, the port a USR-W610 has from the factory, Gecko first.
 
 What is tried (read-only: nothing on the instrument is changed):
   - SeedLink   (default 18000): HELLO, INFO STREAMS / STATIONS -> network, station, site
@@ -15,6 +17,9 @@ What is tried (read-only: nothing on the instrument is changed):
   - GCF / UDP  (default 1567, Scream protocol): GCFPING -> GCFACKN, a few seconds of
                 GCFSEND:B, then GCFSTOP -> system id, GCF streams, sample rates
   - GCF / TCP  (serial-to-TCP bridges, Scream servers): a few seconds of BTP / raw blocks
+  - Gecko      (default 58772): the hub's hello -> serial number, station and site name, and the
+                records of a few seconds -> channels, sample rates. They are NOT acknowledged:
+                the recorder sends them again to the source that is added afterwards.
   - Guralp web page (port 80, no login): host name, site label, type, serial, firmware,
                 SEED network/station, GNSS position, the channel table (GCF stream ->
                 location.channel, sample rate, sensitivity) and the instrument's StationXML
@@ -38,17 +43,22 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 from .. import VERSION
-from . import gcf, stationxml
+from . import gcf, gecko, mseed, stationxml
 
 logger = logging.getLogger("seiszone")
 
 SEEDLINK_PORT = 18000
 GCF_PORT = 1567
+GECKO_PORT = 58772
+W610_PORT = 8899            # a USR-W610 that is a TCP Server listens here until it is set up otherwise
 HTTP_PORT = 80
 WEB_TRIES = 3
 SEEDLINK_TRIES = 3          # HELLO attempts before SeedLink counts as "not there"
 WEB_RETRY_PAUSE = 2         # s between tries of the web page
 GCF_SAMPLE_SECONDS = 12     # s of GCF data read to learn the streams and rates
+GECKO_WAIT = 10             # s a Gecko has for its first answer
+GECKO_TRIES = 3             # connections before a Gecko counts as "not there" (its own port)
+GECKO_SAMPLE_SECONDS = 15   # s of its records read at most to learn the channels and rates
 WEB_WAIT = 150              # s the probe waits at most for the web reader (StationXML download)
 USER_AGENT = f"SeismoVerse/{VERSION} instrument probe"
 HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-]{0,251}[A-Za-z0-9])?$")
@@ -177,6 +187,74 @@ def looks_guralp(banner):
     host = banner_host((banner or ("",))[0]).upper()
     text = " ".join(banner or ()).lower()
     return host.startswith(GURALP_HOSTS) or "guralp" in text or "güralp" in text
+
+
+# --------------------------------------------------------------------------
+# Kelunji Gecko (telemetry behind a serial-to-TCP adapter that is a TCP Server)
+# --------------------------------------------------------------------------
+
+def gecko_sample(host, port):
+    """Ask for a Gecko: {"serial": hex, "station": (net, sta, loc) or None, "sitename", "channels":
+    {(net, sta, loc, cha): rate}}; or, when there is none, {"why": "nobody" (no connection) |
+    "silent" | "hub" (a program that receives Geckos) | "other"}. Nothing is acknowledged."""
+    out = {"serial": "", "station": None, "sitename": "", "channels": {}}
+    seen, parser, got, serial = {}, gecko.FrameParser(), 0, 0
+    try:
+        s = socket.create_connection((host, port), timeout=GECKO_WAIT)
+    except OSError:
+        return {"why": "nobody"}
+    with s:
+        try:
+            s.sendall(gecko.make_frame(gecko.T_HUB_HELLO, 0))
+            end, first = time.monotonic() + GECKO_WAIT, None
+            while time.monotonic() < end:
+                s.settimeout(max(0.05, min(0.5, end - time.monotonic())))
+                try:
+                    data = s.recv(65536)
+                except TimeoutError:
+                    data = None
+                if data == b"":
+                    break
+                got += len(data or b"")
+                for ftype, src, _dst, _seq, payload in parser.feed(data or b""):
+                    if ftype not in gecko.FROM_GECKO:
+                        if not serial:
+                            return {"why": "hub"}
+                        continue
+                    if not serial and src:
+                        serial = src
+                        out["serial"] = f"{serial:08X}"
+                        end = time.monotonic() + GECKO_SAMPLE_SECONDS
+                    if ftype == gecko.T_HELLO:
+                        s.sendall(gecko.make_frame(gecko.T_HELLO_REPLY, serial) + b"".join(
+                            gecko.make_frame(gecko.T_TEXT, serial, k, c) for k, c in enumerate(gecko.START_COMMANDS)))
+                    elif ftype == gecko.T_TEXT:
+                        text = payload.decode("latin-1", "replace")
+                        if text.startswith("station_name="):       # NET.LOC.STA
+                            names = text.split("=", 1)[1].strip().split(".")
+                            if len(names) == 3 and all(gecko.NAME_OK.match(x) for x in names) and names[2]:
+                                out["station"] = (names[0], names[2], names[1])
+                        elif text.startswith('"sitename"='):
+                            out["sitename"] = text.split("=", 1)[1].strip().strip('"')
+                    else:
+                        rec = mseed.parse_record(payload, 0, check=True)
+                        if isinstance(rec, tuple) and rec[0].rate > 0:
+                            rec, first = rec[0], first or time.monotonic()
+                            sid = (rec.net, rec.sta, rec.loc, rec.cha)
+                            out["channels"][sid] = rec.rate
+                            seen.setdefault(sid, set()).add(rec.start)
+                # every channel came twice with different times: no other one is on its way
+                if first and out["sitename"] and time.monotonic() - first >= 2 and min(map(len, seen.values())) >= 2:
+                    break
+                if not serial and got > 4 * gecko.MAX_PAYLOAD:     # plenty of bytes, none of them a Gecko's
+                    break
+        except OSError:
+            pass
+    if not serial:
+        return {"why": "other" if got else "silent"}
+    if out["channels"]:
+        out["station"] = next(iter(out["channels"]))[:3]
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -470,7 +548,8 @@ def guralp_web(host, log=lambda m: None, need_xml=None, box=None):
 # Putting it together
 # --------------------------------------------------------------------------
 
-METHOD_TEXT = {"seedlink": "SeedLink (miniSEED)", "gcf-udp": "GCF over UDP (Scream protocol)", "gcf-tcp": "GCF over TCP"}
+METHOD_TEXT = {"seedlink": "SeedLink (miniSEED)", "gcf-udp": "GCF over UDP (Scream protocol)", "gcf-tcp": "GCF over TCP",
+               "gecko": "Gecko telemetry over TCP"}
 
 
 def _json_safe(v):
@@ -496,7 +575,7 @@ class Instrument:
 
     def __init__(self, host):
         self.host = host
-        self.method = None        # "seedlink", "gcf-udp" or "gcf-tcp"
+        self.method = None        # "seedlink", "gcf-udp", "gcf-tcp" or "gecko"
         self.port = None
         self.stations = []        # [{net, sta, desc, channels: [{loc, cha, rate, gcf, sensitivity, units}]}]
         self.details = {}         # host name, site, type, serial, firmware, position, ...
@@ -541,6 +620,16 @@ class Instrument:
                     "stations": stations, "details": self._details()}
         st = self.stations[0]
         chosen = self._chosen(st, sel)
+        if self.method == "gecko":     # what is NOT wanted is kept: channels that come later are used
+            if not chosen and st["channels"]:
+                raise ValueError("no channel is chosen")
+            loc = st["channels"][0]["loc"] if st["channels"] else self.details.get("loc", "")
+            return {"kind": "gecko", "host": self.host, "port": self.port,
+                    "name": st["desc"] or f"{st['net']}.{st['sta']}",
+                    "gecko": {"serial": self.details["serial"], "net": st["net"], "sta": st["sta"], "loc": loc,
+                              "desc": st["desc"],
+                              "skip": [[c["loc"], c["cha"]] for c in st["channels"] if c not in chosen]},
+                    "details": self._details()}
         if not chosen:
             raise ValueError("no channel is chosen")
         gmap = {c["gcf"]: [c["loc"], c["cha"]] for c in chosen if c.get("gcf")}
@@ -605,6 +694,18 @@ class Instrument:
 
 _UNREAD = object()
 
+GECKO_WHY = {
+    "nobody": "Nothing answered at {host}:{port} (Gecko). In the web page of the Gecko's USR-W610 choose TCP Server "
+              "and port {port}, and check the IP address. (A Gecko whose USR-W610 is a TCP Client is not added here: "
+              "it calls this PC by itself and appears under Gecko receiver.)",
+    "silent": "The adapter at {host}:{port} answers, but the Gecko behind it does not answer. Check the cable between "
+              "them, that the Gecko is on, and the serial settings of the USR-W610.",
+    "hub": "A program that receives Geckos answers at {host}:{port}, not a Gecko: this is the address of a computer. "
+           "Type the IP address of the Gecko's USR-W610.",
+    "other": "Something answers at {host}:{port}, but it is not a Gecko. Check the address, and the serial settings of "
+             "the USR-W610 (a wrong speed makes the data unreadable).",
+}
+
 
 def probe(text, log=None, prefer_direct=True, need_xml=None, web=_UNREAD):
     """Detect the instrument at 'IP' or 'IP:port'. Never raises for network problems
@@ -619,12 +720,40 @@ def probe(text, log=None, prefer_direct=True, need_xml=None, web=_UNREAD):
     inst = Instrument(host)
     web_box = {}
     t = None
-    if web is _UNREAD:
+    if web is _UNREAD and port != GECKO_PORT:
         t = threading.Thread(target=lambda: web_box.update(web=guralp_web(host, log, need_xml, web_box)),
                              name="seiszone-probe-web", daemon=True)
         t.start()  # the web page is read in parallel with the data ports
     else:
-        web_box["web"] = web
+        web_box["web"] = None if web is _UNREAD else web
+
+    def is_gecko(tries=1):
+        """True when a Gecko answers on the typed port (inst is filled in). Otherwise the notes say
+        why not, when it was asked for by its own port."""
+        res = {}
+        for k in range(tries):
+            log(f"Trying Kelunji Gecko on {host}:{port} ..." + (f" (again, {k + 1} of {tries})" if k else ""))
+            res = gecko_sample(host, port)
+            if res.get("serial") or res["why"] in ("hub", "other"):
+                break
+        if not res.get("serial"):
+            if port == GECKO_PORT:
+                inst.port = port
+                inst.notes.append(GECKO_WHY[res["why"]].format(host=host, port=port))
+            return False
+        web_box["abandoned"] = True        # the adapter's own web page says nothing about the Gecko
+        inst.method, inst.port = "gecko", port
+        inst.details.update(product="Kelunji Gecko", serial=res["serial"], site=res["sitename"])
+        if res["station"]:
+            net, sta, inst.details["loc"] = res["station"]
+            inst.stations.append({"net": net, "sta": sta, "desc": res["sitename"], "channels": [
+                {"loc": c[2], "cha": c[3], "rate": r, "gcf": "", "sensitivity": "", "units": ""}
+                for c, r in sorted(res["channels"].items()) if c[:2] == (net, sta)]})
+            log(f"Gecko found: serial number {res['serial']}, {len(res['channels'])} channel(s).")
+        else:
+            inst.notes.append(f"A Gecko (serial number {res['serial']}) answers there but has not said its station "
+                              "name yet. Press Detect again in a moment.")
+        return True
 
     def finish(full=True):
         """The web page result. full=False (a SeedLink server whose banner is not a Guralp
@@ -648,6 +777,11 @@ def probe(text, log=None, prefer_direct=True, need_xml=None, web=_UNREAD):
                 inst.stationxml = web["stationxml"]
         return web
 
+    if port == GECKO_PORT:
+        is_gecko(GECKO_TRIES)
+        return inst
+    if port == W610_PORT and is_gecko():
+        return inst
     ports = [port] if port else [SEEDLINK_PORT, GCF_PORT]
     # 1. SeedLink: read natively, with backfill after outages, so it is preferred - except on the
     #    GCF port, where the user asked for GCF
@@ -659,6 +793,8 @@ def probe(text, log=None, prefer_direct=True, need_xml=None, web=_UNREAD):
             banner = seedlink_hello(host, p)
             if banner:
                 break
+            if k == 0 and port not in (None, SEEDLINK_PORT, W610_PORT) and is_gecko():
+                return inst
         if not banner:
             continue
         inst.method, inst.port = "seedlink", p
@@ -783,14 +919,15 @@ def _finish_gcf(inst, res, web, log):
         if seedlink_hello(inst.host, SEEDLINK_PORT):
             inst.details["seedlink_port"] = SEEDLINK_PORT
             inst.notes.append(f"This instrument also has a SeedLink server on port {SEEDLINK_PORT}; "
-                              f"adding {inst.host}:{SEEDLINK_PORT} instead lets SeismoVerse fetch missed "
+                              f"adding {inst.host}:{SEEDLINK_PORT} instead also lets SeismoVerse fetch missed "
                               "data after outages.")
     return inst
 
 
 def _direct(inst, typed, log, web):
     """A GCF unit that also has SeedLink: SeisZone connects to that SeedLink server instead, so
-    data missed during VPN or PC outages is fetched again (GCF has no backfill).
+    data missed during VPN or PC outages is fetched again from there too (over GCF only from the
+    unit's memory card, core/card_fill.py).
     web: the web page (and StationXML) already read - not fetched a second time."""
     if not inst.details.get("seedlink_port"):
         return inst

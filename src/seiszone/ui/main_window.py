@@ -10,6 +10,7 @@ ui.app sets `tray_available` and `quit_callback`; without them (tests) closing t
 closes it.
 """
 
+import html
 import logging
 import os
 import sys
@@ -20,11 +21,12 @@ from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDockWidget, QGridLayout, QLabel, QMainWindow,
                                QMessageBox, QToolBar, QVBoxLayout)
 
-from .. import APP_NAME, VERSION, paths
+from .. import APP_NAME, VERSION, edition, paths
 from ..core import utc_clock
 from . import theme
 from .channels_panel import ChannelsPanel
 from .export_dialog import ExportDialog
+from .licence_dialog import LicenceDialog
 from .log_panel import LogPanel
 from .record_dialog import RecordDialog
 from .screen_fit import keep_on_screen
@@ -72,19 +74,31 @@ def open_folder(folder):
 
 def user_guide_path():
     """docs/user_guide.md next to the program (installed) or at the project root (development)."""
+    return _doc_path("user_guide.md")
+
+
+def licences_path():
+    """docs/open_source_licences.txt next to the program: the build writes it (installer/build.py
+    write_licences), so a source run has none."""
+    return _doc_path("open_source_licences.txt")
+
+
+def _doc_path(name):
     here = os.path.dirname(os.path.abspath(__file__))
     roots = [getattr(sys, "_MEIPASS", None), os.path.dirname(sys.executable),
              os.path.join(here, "..", "..", "..")]
     for r in roots:
         if r:
-            p = os.path.normpath(os.path.join(r, "docs", "user_guide.md"))
+            p = os.path.normpath(os.path.join(r, "docs", name))
             if os.path.exists(p):
                 return p
     return None
 
 
 class AboutDialog(QDialog):
-    """The program's name, version and one line about it (nothing else)."""
+    """The program's name, version and one line about it; in an edition with an owner (2.7.5,
+    seiszone/edition.py) also "Owner: <name>" and, below it, an "Email: <address>" line for each address, then the owner's
+    copyright (self.notice) - and with it Qt's, which its licence, the LGPL version 3, asks for."""
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -94,9 +108,12 @@ class AboutDialog(QDialog):
         lay = QVBoxLayout(self)
         head = QLabel()
         head.setPixmap(theme.app_icon().pixmap(56, 56))
+        ed = edition.current()
         title = QLabel(f"<span style='font-size:16pt; font-weight:600'>{APP_NAME}</span>"
                        f"&nbsp;&nbsp;<span style='color:{c['muted']}'>version {VERSION}</span><br>"
-                       "Live seismic data acquisition, viewing and recording")
+                       "Live seismic data acquisition, viewing and recording"
+                       + (f"<br>Owner: {html.escape(ed.owner)}" if ed.owner else "")
+                       + "".join(f"<br>Email: {html.escape(e)}" for e in ed.emails))
         title.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.title = title
         top = QGridLayout()
@@ -104,6 +121,18 @@ class AboutDialog(QDialog):
         top.addWidget(title, 0, 1)
         top.setColumnStretch(1, 1)
         lay.addLayout(top)
+        if ed.owner:
+            parts = ("This program uses Qt (\u00a9 The Qt Company Ltd. and other contributors) under the GNU LGPL "
+                     "version 3, and other open-source parts. They keep their own licences: see "
+                     "Help > Open-source licences.")
+            self.notice = QLabel(f"<b>{html.escape(edition.copyright_line(ed))}</b>"
+                                 f"<p>{html.escape(edition.copyright_terms(ed))}</p>"
+                                 f"<p style='color:{c['muted']}'>{html.escape(parts)}</p>")
+            self.notice.setWordWrap(True)
+            self.notice.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.notice.setMinimumWidth(440)
+            lay.addSpacing(8)
+            lay.addWidget(self.notice)
         box = QDialogButtonBox(QDialogButtonBox.Close)
         box.button(QDialogButtonBox.Close).setDefault(True)
         box.rejected.connect(self.reject)
@@ -241,11 +270,15 @@ class MainWindow(QMainWindow):
         self.act_about = A("About", self.open_about, "app", f"About {APP_NAME}")
         self.act_quit = A("Quit", self.request_quit, None, f"Stop {APP_NAME} completely", "Ctrl+Q")
         self.act_guide = A("User guide", self.open_user_guide, None, "Open the SeismoVerse user guide", "F1")
+        self.act_licences = A("Open-source licences", self.open_licences, None,
+                              "The licences of Qt and the other open-source parts of SeismoVerse")
         self.act_whats_new = A("What's new", self.open_whats_new, None,
                                f"What changed in {APP_NAME} {VERSION}, and in the earlier versions")
         self.act_logs = A("Log folder", lambda: open_folder(paths.log_dir()), None, paths.log_dir())
         self.act_updates = A("Check for updates...", lambda: self.check_updates(manual=True), None,
                              f"Look for a newer {APP_NAME} on GitHub (nothing about this PC is sent)")
+        self.act_activation = A("Activation...", self.open_activation, None,
+                                "This PC's code, and until when this PC is activated")
         self.act_reset_layout = A("Reset window layout", self.reset_layout, None,
                                   "Put the Sources and Log panels back in their standard places and sizes")
 
@@ -287,8 +320,12 @@ class MainWindow(QMainWindow):
         m.addAction(self.act_logs)
         m.addSeparator()
         m.addAction(self.act_updates)
+        if edition.current().activation:
+            m.addAction(self.act_activation)
+        m.addAction(self.act_licences)
         m.addAction(self.act_about)
         self.act_guide.setEnabled(user_guide_path() is not None)
+        self.act_licences.setEnabled(licences_path() is not None)
 
     def _build_status_bar(self):
         sb = self.statusBar()
@@ -390,15 +427,18 @@ class MainWindow(QMainWindow):
         color = c["muted"] if m == 0 else (c["ok"] if n == m else c["warn"])
         self._set(self.st["sources"], f"{DOT} {n}/{m} sources receiving", color, "\n".join(lines))
 
+        # the recorders that called this PC, and those it calls itself (sources, 2.7.7)
+        geckos = [(x, f"from {x.get('peer', '')}") for x in (status.get("gecko") or {}).get("links") or []]
+        geckos += [(x, f"at {x.get('address', '')}") for x in srcs
+                   if x.get("kind") == "gecko" and x.get("state") in ("connected", "receiving")]
         g = status.get("gecko") or {}
         ports = ",".join(str(p) for p in g.get("ports") or [])
         if g.get("error"):
             self._set(self.st["gecko"], f"Gecko :{ports} - {g['error']}", c["danger"], g["error"])
-        elif g.get("listening"):
-            links = g.get("links") or []
-            self._set(self.st["gecko"], f"Gecko links: {len(links)}", c["ok"] if links else None,
-                      "\n".join(f"{x.get('serial', '?')} {x.get('station', '')} from {x.get('peer', '')}"
-                                for x in links) or f"Listening on {ports}, no Gecko connected")
+        elif g.get("listening") or geckos:
+            self._set(self.st["gecko"], f"Gecko links: {len(geckos)}", c["ok"] if geckos else None,
+                      "\n".join(f"{x.get('serial') or '?'} {x.get('station') or ''} {where}" for x, where in geckos)
+                      or f"Listening on {ports}, no Gecko connected")
         else:
             self._set(self.st["gecko"], "Gecko receiver off", c["muted"])
 
@@ -673,6 +713,10 @@ class MainWindow(QMainWindow):
     def open_about(self):
         return self._open("about", lambda: AboutDialog(self.config, self))
 
+    def open_activation(self):
+        """Help > Activation... (only in an edition that needs it, licence.py)."""
+        return self._open("activation", lambda: LicenceDialog(self))
+
     # ------------------------------------------------------------------ updates
     def check_updates(self, manual=True):
         """Ask GitHub for a newer version (core/updater.py, ui/update_dialog.py)."""
@@ -699,6 +743,12 @@ class MainWindow(QMainWindow):
 
     def open_user_guide(self):
         p = user_guide_path()
+        if p:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+
+    def open_licences(self):
+        """Help > Open-source licences: Qt's and those of the other parts the program is made with."""
+        p = licences_path()
         if p:
             QDesktopServices.openUrl(QUrl.fromLocalFile(p))
 

@@ -1,5 +1,8 @@
 """Screenshots of SeismoVerse for the user manual: offscreen Qt, the test suite's synthetic data
-(FakeEngine), a temporary SEISZONE_HOME. No instrument, no network, no real settings."""
+(FakeEngine), a temporary SEISZONE_HOME. No instrument, no network, no real settings, and an example
+PC code instead of this PC's. Also editions.json: what the manual of each edition says about its
+owner, copyright, installer and activation (from seiszone/edition.py)."""
+import json
 import os
 import sys
 import tempfile
@@ -15,8 +18,10 @@ sys.path.insert(0, os.path.join(REPO, "src"))
 sys.path.insert(0, os.path.join(REPO, "tests"))
 os.makedirs(OUT, exist_ok=True)
 
+from PySide6.QtCore import QRect  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from seiszone import VERSION, edition, licence  # noqa: E402
 from seiszone.config import Config  # noqa: E402
 from seiszone.ui import theme  # noqa: E402
 
@@ -49,11 +54,13 @@ def tidy_paths(widget):
             e.setCursorPosition(0)
 
 
-def shot(widget, name):
+def shot(widget, name, height=None):
+    """height: only the top of the widget (the rest is empty)."""
     tidy_paths(widget)
     app.processEvents()
     path = os.path.join(OUT, name)
-    assert widget.grab().save(path), path
+    picture = widget.grab() if height is None else widget.grab(QRect(0, 0, widget.width(), height))
+    assert picture.save(path), path
     print("saved", path)
 
 
@@ -75,13 +82,63 @@ pump(0.4)
 shot(dlg, "02_about.png")
 dlg.reject()
 
+# every other edition: its About window, and the activation window with an example code
+from seiszone.ui.licence_dialog import LicenceDialog  # noqa: E402
+main_edition = edition.current
+licence.pc_code = lambda pc=None: "SV-7K2MQX-4D9TWB-H3RV6P"
+editions = {}
+for ed in edition.EDITIONS.values():
+    editions[ed.key] = {"owner": ed.owner, "emails": ed.emails, "setup": edition.setup_asset(ed),
+                        "activation": ed.activation, "copyright": edition.copyright_line(ed),
+                        "terms": edition.copyright_terms(ed), "suffix": ed.setup_suffix}
+    if ed.key == "main":
+        continue
+    edition.current = lambda ed=ed: ed
+    dlg = win.open_about()
+    pump(0.4)
+    shot(dlg, f"02_about_{ed.key}.png")
+    dlg.reject()
+    if ed.activation:
+        dlg = LicenceDialog(win, at_start=True)
+        dlg.show()
+        pump(0.4)
+        shot(dlg, f"12_activate_{ed.key}.png")
+        dlg.reject()
+    edition.current = main_edition
+with open(os.path.join(OUT, "editions.json"), "w", encoding="utf-8") as fh:
+    json.dump({"version": VERSION, "editions": editions}, fh, indent=1)
+
 from seiszone.ui.add_source_dialog import AddSourceDialog  # noqa: E402
 add = AddSourceDialog(engine, config)
 add.edit.setText("10.8.0.182")
 add.show()
+add.resize(add.width(), 330)
 pump(0.4)
 shot(add, "03_add_source.png")
 add.reject()
+
+# a second Gecko whose station name is used already
+from seiszone.core.probe import Instrument  # noqa: E402
+first = config.add_source({"kind": "gecko", "host": "192.168.1.51", "port": 58772, "name": "Tank Hill",
+                           "gecko": {"serial": "02000142", "net": "SS", "sta": "SMR03", "loc": "00"}})
+gecko = Instrument("192.168.1.52")
+gecko.method, gecko.port = "gecko", 58772
+gecko.details = {"product": "Kelunji Gecko", "serial": "02000143", "site": "River Side"}
+gecko.stations = [{"net": "SS", "sta": "SMR03", "desc": "River Side", "channels": [
+    {"loc": "00", "cha": c, "rate": 100.0, "units": ""} for c in ("HNE", "HNN", "HNZ")]}]
+add = AddSourceDialog(engine, config)
+add.edit.setText(gecko.host)
+add.port_edit.setText("58772")
+add.progress.setPlainText("Trying Kelunji Gecko on 192.168.1.52:58772 ...\nGecko found: serial number 02000143, "
+                          "3 channel(s).")
+add._started = __import__("time").time() - 3
+add._probe_done(gecko)
+add.show()
+add.resize(add.width(), 740)
+pump(0.4)
+shot(add, "03b_add_gecko.png")
+add.reject()
+config.remove_source(first["id"])
 
 sids = sorted(engine.hub.stream_ids())
 viewer = win.open_viewer(sids)
@@ -115,7 +172,7 @@ config.update_section("seedlink_in", {"enabled": True})
 config.update_section("seedlink_server", {"clients": ["192.168.1.30:18000"]})          # SeedLink to a computer
 win.refresh()
 pump(0.4)
-shot(win.sources, "11_sources.png")
+shot(win.sources, "11_sources.png", height=255)
 srv = win.open_data_server()
 srv.resize(820, 800)
 pump(0.6)
@@ -133,7 +190,6 @@ srv.tabs.setCurrentIndex(server_window.TAB_SEEDLINK)
 pump(0.4)
 shot(srv, "08_data_server_seedlink_send.png")
 
-from seiszone import VERSION  # noqa: E402
 from seiszone.core.updater import Release  # noqa: E402
 from seiszone.ui.update_dialog import UpdateDialog  # noqa: E402
 NEXT = ".".join(VERSION.split(".")[:2] + [str(int(VERSION.split(".")[2]) + 1)])   # an example newer version

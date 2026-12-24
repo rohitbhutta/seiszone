@@ -71,11 +71,25 @@ def _found_33(dlg):
     assert dlg.state == "found" and dlg.add_button.isEnabled()
 
 
+def _found_gecko(dlg):
+    from seiszone.core.probe import Instrument
+    dlg.config.add_source({"kind": "gecko", "host": "192.168.1.50", "port": 58772, "name": "Hill",
+                           "gecko": {"serial": "02000142", "net": "SS", "sta": "SMR03"}})
+    inst = Instrument("192.168.1.51")
+    inst.method, inst.port = "gecko", 58772
+    inst.details = {"product": "Kelunji Gecko", "serial": "02000143", "site": "Tank Hill"}
+    inst.stations = [{"net": "SS", "sta": "SMR03", "desc": "Tank Hill",
+                      "channels": [{"loc": "00", "cha": c, "rate": 100.0} for c in ("HNZ", "HNN", "HNE")]}]
+    dlg._probe_done(inst)
+    assert dlg.state == "found" and not dlg.names_warning.isHidden()
+
+
 def test_every_window_fits_a_small_screen(qapp, engine):
     from seiszone.ui.add_source_dialog import AddSourceDialog
     from seiszone.ui.export_dialog import ExportDialog
     from seiszone.ui.external_tools import ExternalToolsDialog
     from seiszone.ui.filter_dialog import FilterDesignDialog
+    from seiszone.ui.licence_dialog import LicenceDialog
     from seiszone.ui.main_window import AboutDialog
     from seiszone.ui.record_dialog import RecordDialog
     from seiszone.ui.server_window import DataServerWindow
@@ -86,18 +100,31 @@ def test_every_window_fits_a_small_screen(qapp, engine):
     cfg = engine.config
     add = AddSourceDialog(engine, cfg)
     _found_33(add)
-    windows = [("Add source, 33 stations found", add), ("Recordings", RecordDialog(engine, cfg)),
+    add_gecko = AddSourceDialog(engine, cfg)
+    _found_gecko(add_gecko)
+    windows = [("Add source, 33 stations found", add), ("Add source, a Gecko found", add_gecko),
+               ("Recordings", RecordDialog(engine, cfg)),
                ("Data server", DataServerWindow(engine, cfg)), ("Settings", SettingsDialog(engine, cfg)),
                ("Export", ExportDialog(engine, cfg)), ("About", AboutDialog(cfg)),
                ("Properties", PropertiesDialog("x", {f"k{i}": i for i in range(80)})),
                ("External tools", ExternalToolsDialog(cfg)), ("What's new", WhatsNewDialog()),
-               ("Filter", FilterDesignDialog(cfg, lambda *a: None)),
+               ("Filter", FilterDesignDialog(cfg, lambda *a: None)), ("Activation", LicenceDialog()),
                ("Channels", ChannelPickerDialog(engine, [])),
                ("Calibration", CalibrationDialog(cfg, engine, "WB.KUM.0J.HNZ"))]
     for name, dlg in windows:
         m = dlg.minimumSizeHint().expandedTo(dlg.minimumSize())
         assert m.width() <= W and m.height() <= H - screen_fit.TITLE_GUESS, (name, m.width(), m.height())
         _check(name, dlg, qapp)
+
+
+def test_about_with_the_copyright_fits_a_small_screen(qapp, engine, monkeypatch):
+    from seiszone import edition
+    from seiszone.ui.main_window import AboutDialog
+    monkeypatch.setattr(edition, "current", lambda: edition.EDITIONS["arnab"])
+    dlg = AboutDialog(engine.config)
+    m = dlg.minimumSizeHint().expandedTo(dlg.minimumSize())
+    assert m.width() <= W and m.height() <= H - screen_fit.TITLE_GUESS, (m.width(), m.height())
+    _check("About, Arnab edition", dlg, qapp)
 
 
 def test_main_and_viewer_windows_shrink_to_a_small_screen(qapp, engine):

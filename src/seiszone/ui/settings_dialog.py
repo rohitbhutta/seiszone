@@ -173,13 +173,15 @@ class SettingsDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.addLayout(form)
         lay.addWidget(self._hint("Kelunji Gecko recorders (through their USR-W610 Wi-Fi/serial adapter) connect by "
-                                 "themselves to this PC on these ports. Several ports: separate them with commas."))
+                                 "themselves to this PC on these ports. Several ports: separate them with commas. "
+                                 "A Gecko that waits to be called (its USR-W610 is a TCP Server) is added with "
+                                 "Add source."))
         lay.addSpacing(6)
         lay.addWidget(QLabel("<b>Naming table</b>: give a Gecko's data other SEED names"))
         lay.addWidget(self.rename, 1)
         lay.addLayout(brow)
         lay.addWidget(self._hint("An empty cell keeps the name the Gecko sends; location -- means an empty "
-                                 "location code."))
+                                 "location code. The table holds for every Gecko, also for those of Add source."))
         return w
 
     def add_rename_row(self, serial="", net="", sta="", loc=""):

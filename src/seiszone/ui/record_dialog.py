@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDial
                                QSizePolicy, QSpinBox, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import paths
-from ..core.recorder import RATE_LIMIT, custom_folder, rates_text
+from ..core.recorder import RATE_LIMIT, custom_folder, project_folder, rates_text, record_path, station_of
 from . import theme
 
 log = logging.getLogger("seiszone")
@@ -209,7 +209,8 @@ class RecordDialog(QDialog):
         for key, text in LAYOUTS:
             self.layout_box.addItem(text, key)
         self.layout_box.setCurrentIndex(max(0, self.layout_box.findData(rec.get("layout") or "channel")))
-        self.layout_box.currentIndexChanged.connect(lambda *_: self._update_hint())
+        for choice in (self.minutes, self.layout_box):
+            choice.currentIndexChanged.connect(lambda *_: self._update_hint())
         self.disk = QLabel()
         self.disk.setWordWrap(True)
         self.disk.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -419,10 +420,16 @@ class RecordDialog(QDialog):
                 if self.channel_list.item(i).checkState() == Qt.Checked]
 
     def _update_hint(self):
-        name = "NET.STA.LOC.CHA" if self.layout_box.currentData() == "channel" else "NET.STA"
-        self.hint.setText(f"Files are named NET.STA\\YYYY-MM-DD\\{name}_<YYYYMMDD>_<start HHMM>_<end HHMM>.mseed "
-                          "(UTC), a new file every file length, aligned to the clock. SeismoVerse never deletes "
-                          "recordings.")
+        """Where the files go, with the file of now of the first channel as the example."""
+        item = self.channel_list.item(0)
+        sid = item.data(ID_ROLE) if item is not None else "XX.STA.00.HHZ"
+        site = self.engine.hub.descriptions.get(station_of(sid), "") if item is not None else "Site name"
+        example = record_path("", sid, time.time(), self.minutes.currentData(), self.layout_box.currentData(), site)
+        example = example.replace("\\", "\\\u200b")            # may be broken into lines after a folder
+        self.hint.setText("Folders: Year \\ Month \\ Day \\ Project \\ Hour, for example "
+                          f"{example}. The project is the site name of the instrument (its station code when it has "
+                          f"none). Days and hours are UTC. A new file starts every {self.minutes.currentData()} "
+                          "minutes. SeismoVerse never deletes recordings.")
 
     def rate_choice(self):
         """The sample-rate choice of the form: None (original rates) or {"mode": "custom", "rate":

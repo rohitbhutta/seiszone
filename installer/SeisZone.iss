@@ -1,8 +1,10 @@
 ; SeismoVerse installer (Inno Setup 6). Until 1.9.0 the program was named SeisZone (SeisZone.exe);
 ; this setup updates such an installation in place (same AppId and folder), removes the old
 ; program file and shortcuts, and closes either program before installing.
-; Build: python installer\build.py   (PyInstaller -> build\dist\SeismoVerse\, then this script)
-;    or: ISCC.exe installer\SeisZone.iss  after PyInstaller has built build\dist\SeismoVerse\
+; Build: python installer\build.py   (for every edition: PyInstaller -> build\dist\SeismoVerse\, then this
+;        script). Only installers build.py made can be published (publish.py checks their SHA-256): an
+;        installer compiled by hand (ISCC.exe installer\SeisZone.iss) is for testing only - build\dist\SeismoVerse\
+;        holds the edition built last, and without /DSetupName=... its file name is the main edition's.
 ; Silent: SeismoVerseSetup.exe /VERYSILENT /SUPPRESSMSGBOXES [/MERGETASKS="desktopicon"]
 ;   (/MERGETASKS keeps the tasks that are on by default; /TASKS= would switch them off)
 ;
@@ -15,7 +17,15 @@
 ; by setup or uninstall (they keep the folder name SeisZone).
 
 #ifndef AppVer
-  #define AppVer "2.7.4"
+  #define AppVer "2.7.8"
+#endif
+; the installer's file name: build.py gives each edition's (/DSetupName=SeismoVerseSetup-Arnab, 2.7.5)
+#ifndef SetupName
+  #define SetupName "SeismoVerseSetup"
+#endif
+; the copyright in the installer's properties: build.py gives each edition's (/DCopyright=..., 2.7.5)
+#ifndef Copyright
+  #define Copyright "SeismoVerse"
 #endif
 #define AppName "SeismoVerse"
 #define Exe "SeismoVerse.exe"
@@ -29,10 +39,12 @@ AppName={#AppName}
 AppVersion={#AppVer}
 AppVerName={#AppName} {#AppVer}
 AppPublisher=SeismoVerse
+AppCopyright={#Copyright}
 VersionInfoVersion={#AppVer}
 VersionInfoCompany=SeismoVerse
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} - Setup
+VersionInfoCopyright={#Copyright}
 ; an earlier SeisZone installation is updated in its own folder (Inno uses the previous folder)
 DefaultDirName={autopf}\SeismoVerse
 DefaultGroupName={#AppName}
@@ -44,7 +56,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; Windows 10 version 1809 (build 17763) or newer, or Windows 11: the oldest Windows Qt 6.12 runs on
 MinVersion=10.0.17763
 OutputDir=..\build\dist
-OutputBaseFilename=SeismoVerseSetup
+OutputBaseFilename={#SetupName}
 SetupIconFile=..\assets\seiszone.ico
 Compression=lzma2
 SolidCompression=yes

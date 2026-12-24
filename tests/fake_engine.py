@@ -104,6 +104,12 @@ class FakeEngine:
         self.removed = getattr(self, "removed", []) + [(kind, ip)]
         return True
 
+    def name_gecko(self, serial, names):
+        self.calls.append(("name_gecko", serial, names))
+        table = {k: v for k, v in (self.config.get("gecko", "rename") or {}).items()
+                 if int(k, 16) != int(serial, 16)}
+        self.config.update_section("gecko", {"rename": dict(table, **({serial: names} if names else {}))})
+
     def apply_settings(self):
         self.calls.append(("apply_settings",))
 

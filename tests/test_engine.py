@@ -257,11 +257,11 @@ def test_recording_through_engine(make_engine, remote, tmp_path):
     folder = str(tmp_path / "rec")
     rid = engine.recorder.start("engine test", folder)
     engine.add_source(seedlink_source(remote.port))
-    wait_for(lambda: len(glob.glob(os.path.join(folder, "WB.KUM", "*", "*.mseed"))) == 3, what="recording files")
-    wait_for(lambda: all(os.path.getsize(p) >= 2048 for p in glob.glob(os.path.join(folder, "WB.KUM", "*", "*.mseed"))),
+    wait_for(lambda: len(glob.glob(os.path.join(folder, "**", "*.mseed"), recursive=True)) == 3, what="recording files")
+    wait_for(lambda: all(os.path.getsize(p) >= 2048 for p in glob.glob(os.path.join(folder, "**", "*.mseed"), recursive=True)),
              what="several records per file")
     engine.recorder.stop(rid)
-    files = sorted(glob.glob(os.path.join(folder, "WB.KUM", "*", "*.mseed")))
+    files = sorted(glob.glob(os.path.join(folder, "**", "*.mseed"), recursive=True))
     assert sorted(recorder.FILE_RE.match(os.path.basename(p)).group("code") for p in files) == sorted(SIDS)
     for p in files:
         recs = mseed.read_file(p, check=True)
@@ -431,6 +431,15 @@ def test_cli_output_file(remote, tmp_path, capsys, quiet_log):
     # no log handler is left writing into the closed file
     assert not any(getattr(h, "stream", None) is not None and h.stream.closed
                    for h in logging.getLogger("seiszone").handlers)
+
+
+def test_cli_version_names_the_edition(monkeypatch, capsys, quiet_log):
+    """2.7.5: the build checks each built program's answer, so another edition says which it is."""
+    from seiszone import edition
+    from seiszone.__main__ import main
+    monkeypatch.setattr(edition, "current", lambda: edition.EDITIONS["arnab"])
+    assert main(["--version"]) == 0
+    assert capsys.readouterr().out.strip() == f"SeismoVerse {VERSION} (edition arnab)"
 
 
 def test_cli_output_into_a_folder_that_does_not_exist_yet(tmp_path, capsys):

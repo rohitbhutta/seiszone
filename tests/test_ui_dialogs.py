@@ -185,6 +185,27 @@ def dot(item):
     return "ok" if rgb == theme.COLORS["ok"].lower() else "danger" if rgb == theme.COLORS["danger"].lower() else rgb
 
 
+def test_sources_panel_says_that_earlier_data_are_being_fetched(make_engine):
+    """2.7.6: while live data arrive, the row itself says what the fetch of earlier data is doing."""
+    from seiszone.ui.sources_panel import C_STATE, SourcesPanel
+    engine = make_engine()
+    panel = SourcesPanel(engine, engine.config)
+    status, sid = engine.status, engine.config.sources()[0]["id"]
+    said = {"text": "live - fetching missed data, 5 h 10 min to go"}
+
+    def with_detail():
+        st = status()
+        st["sources"][sid]["detail"] = said["text"]
+        return st
+    engine.status = with_detail
+    panel.refresh()
+    assert row(panel, "KUMARI").text(C_STATE) == "Listening - fetching missed data, 5 h 10 min to go"
+    assert dot(row(panel, "KUMARI")) == "ok"
+    said["text"] = "live only - the server has no older data"       # not a fetch: only in the tooltip
+    panel.refresh()
+    assert row(panel, "KUMARI").text(C_STATE) == "Listening"
+
+
 def test_sources_panel_lists_sources_gecko_and_server(make_engine):
     from seiszone.ui.sources_panel import C_ADDR, C_KIND, C_LAST, C_NAME, C_PACK, C_STATE, SourcesPanel
     engine = make_engine()
@@ -651,9 +672,11 @@ def test_add_dialog_validation_and_retyping(make_engine, qapp, monkeypatch):
     assert dlg.state == "found" and not dlg.error.isVisible()
     QTest.keyClicks(dlg.edit, "1")               # a changed address: the old result is dropped
     assert dlg.state == "idle" and not dlg.add_button.isEnabled() and dlg.card.isHidden()
-    # no example addresses and no Gecko note in the window (only the title, the intro and the fields)
+    # no example addresses in the window (only the title, the intro and the fields); a Gecko is
+    # mentioned once, with its port (2.7.7: it is added here too)
     texts = " ".join(w.text() for w in dlg.findChildren(QLabel))
-    assert "Examples" not in texts and "Gecko" not in texts and "rtserve" not in texts
+    assert "Examples" not in texts and "rtserve" not in texts
+    assert texts.count("Gecko") == 1 and "58772 for a Kelunji Gecko" in texts
     dlg.reject()
 
 
@@ -734,6 +757,15 @@ def test_record_dialog_start_and_stop(make_engine, qapp, monkeypatch, tmp_path):
     assert dlg.empty.isVisible() or not dlg.isVisible()
     assert "Free space" in dlg.disk.text()
     assert dlg.minutes.currentData() == 60 and dlg.layout_box.currentData() == "channel"
+    # the folders, with an example of an instrument that is there
+    assert "Year \\ Month \\ Day \\ Project \\ Hour" in dlg.hint.text() and "UTC" in dlg.hint.text()
+    example = [w for w in dlg.hint.text().split() if ".mseed" in w][0].replace("\u200b", "").rstrip(".")
+    y, m, d, project, hour, name = example.split("\\")
+    assert len(y + m + d + hour) == 10 and "." not in project and name.count("_") == 3
+    assert name.startswith(dlg.channel_list.item(0).data(Qt.UserRole + 1) + f"_{y}{m}{d}_{hour}00_")
+    dlg.layout_box.setCurrentIndex(dlg.layout_box.findData("station"))
+    assert f"\\{'.'.join(name.split('.')[:2])}_{y}{m}{d}_" in dlg.hint.text().replace("\u200b", "")
+    dlg.layout_box.setCurrentIndex(dlg.layout_box.findData("channel"))
 
     dlg.chosen_radio.setChecked(True)
     dlg._tick(False)
@@ -941,7 +973,7 @@ def test_export_dialog_offers_recorded_channels_of_an_offline_station(make_engin
     engine.config.set("recording", "folder", folder)
     t0 = int(time.time()) - 3 * 86400                 # yesterday's event, station offline now
     rec = mseed.encode_records("XX", "OFF", "", "HHZ", 100, t0, list(range(500)))[0]
-    path = recorder.file_path(folder, rec.sid, rec.start, 60, "channel")
+    path = recorder.record_path(folder, rec.sid, rec.start, 60, "channel")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as fh:
         fh.write(rec.raw)

@@ -49,6 +49,17 @@ class Link:
         self.state = state
         self.detail = detail
 
+    def usual_detail(self):
+        """What `detail` says while data are received and nothing else is going on."""
+        return ""
+
+    def fetching(self, text):
+        """Show what a fetch of earlier data in the background is doing ("" when it has ended)."""
+        if text:
+            self.detail = f"live - {text}"
+        elif self.detail.startswith("live - "):
+            self.detail = self.usual_detail()
+
     def feed(self, rec):
         """Hand one record to the hub; True if it was new."""
         if self.hub.add_record(rec, self.id):
@@ -79,6 +90,21 @@ class Link:
             kick_t.cancel()
         self.kick.clear()
         return stop.is_set()
+
+    async def _until_stop(self, aw, stop, timeout):
+        """Await `aw` unless stop is set first (then None). TimeoutError after `timeout` s."""
+        task = asyncio.ensure_future(aw)
+        stop_t = asyncio.ensure_future(stop.wait())
+        try:
+            done, _ = await asyncio.wait({task, stop_t}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stop_t.cancel()
+        if task in done:
+            return task.result()
+        task.cancel()
+        if stop.is_set():
+            return None
+        raise TimeoutError(f"no answer within {timeout} s")
 
     async def run(self, stop):  # pragma: no cover - implemented by subclasses
         raise NotImplementedError

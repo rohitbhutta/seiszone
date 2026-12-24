@@ -39,3 +39,42 @@ def test_help_page_this_version_first_then_the_earlier_ones():
     oldest = whats_new.page("2.2.0")
     assert "Earlier versions" not in oldest
     assert "No notes were written" in whats_new.page("0.0.1")
+
+
+def test_2_7_5_carries_the_unpublished_2_7_4():
+    """2.7.4 was never published, so the notes of 2.7.5 - what an updating 2.7.3 copy shows - say
+    what 2.7.4 changed too. Every edition shows them: no names."""
+    text = whats_new.notes("2.7.5")
+    assert text and "Start" in text and "What's new" in text and "About" in text
+    assert "copyright" in text and "Open-source licences" in text and "regist" not in text.lower()
+    for name in ("Arnab", "Rohit", "Owner:", "@"):
+        assert name not in text, name
+
+
+def test_2_7_6_carries_the_unpublished_2_7_4_and_2_7_5():
+    """An updating 2.7.3 copy shows the notes of the newest version only."""
+    text = whats_new.notes("2.7.6")
+    for word in ("before the connection", "memory card", "GCF", "Start", "What's new", "About", "copyright",
+                 "Open-source licences", "Activation"):
+        assert word in text, word
+    assert "regist" not in text.lower()
+    for name in ("Arnab", "Rohit", "Owner:", "@"):
+        assert name not in text, name
+
+
+def test_update_hint_fits_every_edition():
+    """2.7.5: the release page lists every edition's installer and every edition's update window
+    shows the notes, so the hint names no installer: the one to run is the one installed before."""
+    rn = whats_new.release_notes(VERSION)
+    assert "Check for updates" in rn and "same name" in rn
+    assert "SeismoVerseSetup" not in rn
+
+
+def test_2_7_8_carries_the_unpublished_2_7_4_to_2_7_7():
+    text = whats_new.notes("2.7.8")
+    for word in ("Year > Month > Day >", "Project > Hour", "UTC", "channel column", "58772", "before the connection",
+                 "memory card", "Start", "What's new", "copyright", "Open-source licences", "Activation"):
+        assert word in text, word
+    assert "2026\\12\\24" in text and "regist" not in text.lower()
+    for name in ("Arnab", "Rohit", "Owner:", "@"):
+        assert name not in text, name

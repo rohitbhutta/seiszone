@@ -4,6 +4,165 @@ One dated entry per piece of work, newest first, so nothing is lost if a session
 assistant breaks. memory.md holds the current state and the rules; this file holds what was done,
 what was found and what is waiting. Reports with the details are in docs/reports/.
 
+## 2026-12-24 - 2.7.5 to 2.7.8 merged into main
+
+* At the user's request ("merge feature/arnab-edition into main"): merge commit, no conflicts (main had nothing of its
+  own since 2.7.4). Before it every test: 679 passed, 1 skipped (needs a real screen). The installers in `build/dist`
+  were built from the same source. Not published: the latest release is still 2.7.3.
+
+## 2026-12-24 - 2.7.8: recording folders by date, project and hour; channel column moved with the mouse (committed 2026-12-24)
+
+* The user: recordings must lie in Year - Month - Day - Project - Hour folders, for one file per channel and one file
+  per station; and the channel column of a viewer must move left and right with the mouse, "not too much big". Asked:
+  the project is the site name of the instrument (not the recording's name, not the station code); the mouse drags the
+  column's right edge.
+* `core/recorder.py`: `record_path`, `project_folder`, `recording_files`; days and hours in UTC like the file names.
+  The files of a station and hour stay together when its site name comes late or changes. A custom sample rate has
+  the same folders below `<rate> sps`. Old recordings are not moved: a period begun in the old folders goes on
+  there, and `core/export.py` and `core/history.py` read both. The SeedLink server's disk buffer keeps its folders.
+  Measured with 34,560 files of 40 stations: the files of a day found in 0.2 s (viewer) and 0.3 s (export).
+* `ui/record_dialog.py`: the folders with the path of now of a real channel as the example.
+* `ui/waveform_view.py`: the edge of the label column is dragged (40 to 240 pixels, at most a third of the window),
+  double-click = standard width, saved for each viewer. About 10 ms for each step of the mouse.
+* Tests: tests/test_recording_folders.py, three in tests/test_ui_viewer.py. Tests of the old folder names changed.
+  679 tests pass. Manuals and installers of both editions built, release dry run passes. The built programs recorded
+  6 hours of a pretend instrument in both file layouts: every sample there, right and once, also in an hour that an
+  older version had begun.
+* Limits: not tried with a real instrument.
+
+## 2026-12-23 - 2.7.7: Geckos in Add source, any number on one port (committed 2026-12-23)
+
+* The user: only one of several Geckos on port 58772 seemed to connect; then: connect all of them with Add source,
+  by IP address and port, without a limit. Found with pretend Geckos: the shared port is no problem (100 at once),
+  but recorders with one station name silently became ONE station. Not seen on the user's PC itself: its log of
+  10 to 23 December has no Gecko connection at all.
+* New: `core/gecko.py` GeckoLink (this PC calls; the W610 is a TCP Server), the same conversation as for Geckos
+  that call in; `core/probe.py` recognises a Gecko (58772: only that) without acknowledging anything, so the
+  recorder sends those records again to the source. Add source shows its station name, warns when it is used, puts
+  a new one into the naming table; the same recorder at a new address keeps its source; "Add anyway as Gecko".
+  Sources list and log report two connected Geckos with one name, whichever way they are connected.
+* The intro of Add source names the Gecko's port again (2.0.0 had removed the note that a Gecko is NOT added there).
+* Tests: tests/fake_gecko.py (a recorder that waits to be called), test_gecko_out.py, test_gecko_ui.py. Measured: 100
+  pretend Geckos on one port, 300 of 300 channels complete, 24 % of one processor core; 30 whose lines were all cut
+  once: 90 of 90 complete.
+* Found by the full test run (one of 648 failed, about once in six runs on a busy PC) and fixed: a fault of the
+  backfill of 2.7.6. A fetch that began late ends where it meets the live data; a server that sends every new packet
+  to the fetch first and to the live connection a moment later never let it meet them, so it ran on beside the live
+  data and the older hours were not asked for. Now it also ends when the live connection has a record the fetch
+  took. Test: `test_a_fetch_that_begins_long_after_the_live_data_ends_too[0.1]` (failed every time before).
+* 2.7.6 may be installed already, so the number went up to 2.7.7.
+* 649 tests pass. Installers of both editions built, release dry run passes. The built program (main edition) called
+  five pretend Geckos on one port, two of them cut in between: all 15 channels without a gap; Detect found a sixth.
+* Limits: tested only with pretend Geckos. Whether a real one answers a call like it answers after its own is open.
+
+## 2026-12-23 - 2.7.6: data from before the connection (backfill) (committed 2026-12-23)
+
+* The user: after connecting any instrument, the viewer shows only what comes from that moment on;
+  the earlier data must come too. Reproduced with pretend instruments (tests/fake_unit.py). Causes:
+  1. SeedLink: the last day was asked for in one piece, oldest first. Over a slow line (5 records/s)
+     5 % of the last five minutes were there after 25 s; now 100 %.
+  2. Guralp units hold only minutes to hours in their SeedLink buffer (a setting of the unit); nothing
+     else was asked. Now the unit's memory card is read over its web page (core/card_fill.py).
+  3. GCF sources were never asked for anything older. Now the memory card too, and a server of
+     protocol 4.0 for its older blocks by number.
+  4. A server that refuses TIME, a source without a station list, a lost connection in the middle
+     and a first record of a slow channel each ended or skipped the fetch.
+  5. A viewer with a filter kept an hour it had read while that hour was still filling.
+* The program log of this PC shows it on a real unit (2.7.5, SeedLink over a VPN whose line goes dead every
+  2 to 3 minutes, also without a fetch): each new connection began again with yesterday, a dead line was
+  taken for "the missed data is fetched" after two hours of data, and the 21 hours up to the connection were
+  never asked for. tests/fake_unit.py BadLine is that line. Measured with it: 2.7.5 stays at 5 % of the day and
+  1 % of the last hour; now the last 15 minutes come first and the last hour is complete a little later.
+  With a copy of that PC's viewer history, 2.7.6 asks for exactly the missing 21 hours at its first start.
+* A second review found more, each with a test in tests/test_backfill_corners.py: servers that hold older data
+  behind newer ones, a sample rate changed within the last day, a filled hole that hid the hour after it, a
+  crash that lost the data shown but not the note that they are held (both are now saved every 30 minutes, in
+  view_history.npz), a record with a time in the future, one channel that stopped, many small holes, a channel
+  added later, blocks by number after a broken connection.
+* A check of those fixes found six weak spots in them, also fixed with tests: a new channel whose first record
+  comes late, a line that fails while a server is read through, a sample rate changed and changed back, the
+  newest data first after an outage in that moment, one damaged GCF block that ended the fetch, and old data
+  of another sample rate that cost live samples in the GCF server (that one is older than 2.7.6). An ordinary
+  server is no longer read twice, and view_history.npz is written with less memory and disk use.
+* New: core/coverage.py (which time of a channel is held; saved, so a restart knows its holes),
+  core/card_fill.py. Contract: plan.md 5.2, 5.3, 5.5, 5.5a, 5.8. A Gecko needs nothing: it sends what
+  it could not send by itself.
+* The Sources list says "Listening - fetching ... to go" meanwhile.
+* 2.7.5 was already installed on other PCs, so the number went up to 2.7.6.
+* Limits: nothing can come that the instrument does not hold. Tested only with pretend
+  instruments on this PC, not yet with a real one.
+
+## 2026-12-23 - 2.7.5: owner's email corrected, second email (committed 2026-12-23)
+
+* The user: the owner's address was wrong and is now the right one, and a second address goes with it.
+  `Edition.email` became `Edition.emails`: About shows one line for each, the activation window and
+  the manual name both. Manuals and installers rebuilt.
+* tests/test_probe.py: the pretend instrument gave up after 20 busy port numbers (Windows keeps
+  blocks of them); it now tries 500.
+
+## 2026-12-23 - 2.7.5: copyright in About; manuals for both editions (committed 2026-12-23)
+
+* The user: the manual, every document up to date, and the copyright in About so that every user
+  sees it; it is not registered yet. An edition with an owner now shows "Copyright (c) 2026
+  <owner>. All rights reserved." (with the sign), the Indian Copyright Act, 1957, and what is not
+  allowed. The same line is in the properties of SeismoVerse.exe and of the installer. No text
+  says "registered". The main edition keeps its About without names.
+* Found: with a copyright notice of our own, Qt's licence (LGPL version 3, 4c) asks for Qt's notice
+  beside it and for its licence texts in every copy; no version had them so far. New:
+  `build.write_licences()` and Help > Open-source licences, in both editions. Contract: plan.md 5.19.
+* Found: PyInstaller packed Qt Virtual Keyboard, which is only under the GPL and never used here. The build now
+  leaves it out, and stops when another GPL-only part of Qt is packed.
+* The manual was still for 2.7.3. Now one manual per edition, from the same text and new pictures:
+  32 pages (Arnab: installer name, activation, owner, copyright) and 30 pages (main).
+* Corrected: README said this source repository is private; it is public.
+* Waiting: registering the copyright (the owner), and whether this repository should be private.
+
+## 2026-12-23 - 2.7.5: activation file per PC in the Arnab edition (committed 2026-12-23)
+
+* The user: each PC shows a code, gets a file back, and the file opens the whole program. Made with
+  the licensing server Keygen (its own machine files), not with a format of our own. New
+  `seiszone/licence.py`, `ui/licence_dialog.py`, Help > Activation..., `Edition.activation` (arnab
+  only). Contract: plan.md 5.18. 42 new tests, one with a genuine Keygen file; also tried by hand
+  with a file a practice Keygen made for the build PC's own code.
+* Found by comparing with Get-NetAdapter: a table row of the wrong size gave no network part and no
+  error. Now a test.
+* Waiting: the test on a second PC; the public key of the second Keygen server; publishing.
+
+## 2026-12-23 - 2.7.5: About shows the owner's email in the Arnab edition (committed 2026-12-23)
+
+* The user: the owner's email address below the Owner line. `edition.Edition` has a new field
+  `email` ("" = no line); AboutDialog shows "Email: <address>" below "Owner: <name>", and the
+  text can be selected and copied. The main About still has no names and no email. 2.7.5 is not
+  published yet, so its number stays and its What's new mentions it. Both installers rebuilt.
+
+## 2026-12-22 - project set up with project-bootstrap (committed 2026-12-23)
+
+* The user asked for the missing project files. New: `CLAUDE.md` (rules and commands),
+  `docs/architecture.md` (overview, data flow, threads, ports), `docs/toolkit.md` (which Claude
+  tools to use when), `.claude/settings.json` (only the test commands and `--version` run without
+  asking), `archive/` (for removed files). `.gitignore` got lines for keys, `.env` files and the
+  setup record; `memory.md` points to the new files. No program code was changed.
+* Left out: `data/` (test data are in tests/data) and project skills (build and publish are two
+  scripts).
+* Found: the `.venv` of the build PC uses a Python 3.14 in a temporary Windows folder. If Windows
+  cleans that folder, tests and builds stop until `.venv` is made again (CLAUDE.md, Set up).
+
+## 2026-12-17 - 2.7.5: editions - the Arnab edition (branch feature/arnab-edition, committed 2026-12-23)
+
+* The user: a second edition of SeismoVerse whose About names its owner, "Owner: Arnab Kole"
+  (the name only), and that gets every update of the main program. The main About keeps no
+  names.
+* New `seiszone/edition.py` (main; arnab: owner "Arnab Kole", installer
+  `SeismoVerseSetup-Arnab.exe`). `installer/build.py` builds every edition: it writes the edition
+  into `seiszone/_build_edition.py` (git-ignored, removed after the build) and checks each built
+  program's `--version` line (`SeismoVerse 2.7.5 (edition arnab)`). `core/updater.py` takes the
+  edition's installer from the release; a non-main signature names the edition (the main
+  signature text is unchanged, so 2.7.3 copies keep updating). `installer/publish.py` signs and
+  uploads every edition into one release and refuses if one is missing. 2.7.4 was never
+  published, so 2.7.5's What's new carries its changes.
+* Waiting: the user's test of `SeismoVerseSetup-Arnab.exe`, their OK to commit/merge/push, and
+  publishing (needs the signing key, which is not on this PC).
+
 ## 2026-12-16 - 2.7.4: Start instead of Listen; Help > What's new (NOT pushed)
 
 * The user (screenshot of the Sources panel): "change the word from listen to start". The Sources

@@ -14,8 +14,8 @@ import time
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QMimeData, QPointF, Qt
-from PySide6.QtGui import QDropEvent, QFont
+from PySide6.QtCore import QEvent, QMimeData, QPointF, Qt
+from PySide6.QtGui import QDropEvent, QFont, QMouseEvent
 from PySide6.QtWidgets import QApplication, QInputDialog
 
 from fake_engine import FakeEngine
@@ -27,7 +27,8 @@ from seiszone.ui.filter_dialog import (FilterDesignDialog, delete_filter, filter
 from seiszone.ui.viewer_dialogs import (CalibrationDialog, ChannelPickerDialog, DetailsWindow, ScaleDialog,
                                         parse_scale)
 from seiszone.ui.viewer_window import ViewerWindow
-from seiszone.ui.waveform_view import CHANNEL_MIME, SPEC_SIZES, WaveformView
+from seiszone.ui.waveform_view import (CHANNEL_MIME, PANEL_MAX, PANEL_MIN, PANEL_WIDTH, SPEC_SIZES,
+                                        WaveformView)
 
 if sys.platform == "win32" and os.path.isdir(r"C:\Windows\Fonts"):
     os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
@@ -1109,6 +1110,110 @@ def test_label_panel_on_the_left_with_component_colours(win):
     v.set_units("counts")
     engine.config.set_value("calibration", {})
     v.calibration_changed()
+
+
+def _mouse(view, kind, x, y=150, button=Qt.LeftButton, held=None):
+    """A mouse event on the plots, as the window system sends it."""
+    vp = view.glw.viewport()
+    held = (Qt.NoButton if kind == QEvent.MouseButtonRelease else button) if held is None else held
+    at = QPointF(x, y)
+    QApplication.sendEvent(vp, QMouseEvent(kind, at, QPointF(vp.mapToGlobal(at.toPoint())),
+                                           Qt.NoButton if kind == QEvent.MouseMove else button, held, Qt.NoModifier))
+
+
+def _edge(view):
+    """Where the right edge of the channel column is, in the plots' own pixels."""
+    return view.glw.mapFromScene(view._traces[0].panel.sceneBoundingRect().topRight()).x()
+
+
+def _columns(view):
+    return {t.panel.size().width() for t in view._traces if t.panel.isVisible()}
+
+
+def _drag_edge(view, qapp, dx):
+    x = _edge(view)
+    _mouse(view, QEvent.MouseMove, x, held=Qt.NoButton)
+    _mouse(view, QEvent.MouseButtonPress, x)
+    for k in (0.3, 0.7, 1.0):
+        _mouse(view, QEvent.MouseMove, x + dx * k)
+    _mouse(view, QEvent.MouseButtonRelease, x + dx)
+    pump(qapp, 0.1)
+
+
+def test_channel_column_is_made_wider_and_narrower_with_the_mouse(win, qapp):
+    v = win.view
+    v.set_window(300)
+    assert v.panel_width() == PANEL_WIDTH and _columns(v) == {PANEL_WIDTH}
+    saved, pps, plot, x = [], v.pps(), v._traces[0].vb.width(), _edge(v)
+    v.changed.connect(lambda: saved.append(v.state()["panel"]))
+    _drag_edge(v, qapp, 60)
+    assert v.panel_width() == PANEL_WIDTH + 60 and _columns(v) == {PANEL_WIDTH + 60}
+    assert abs(_edge(v) - x - 60) <= 1 and abs(v._traces[0].vb.width() - (plot - 60)) <= 1
+    assert v.pps() == pps and v.is_live() and v.selection is None      # the plots only get narrower
+    assert saved == [PANEL_WIDTH + 60]                                 # saved once, when let go
+    _drag_edge(v, qapp, -100)
+    pump(qapp, 0.2)                                                    # the wider plots are filled at once
+    assert all(abs(t.curve.getData()[0][0] - v.visible_range()[0]) < 1 for t in v._traces[:3])
+    assert v.panel_width() == PANEL_WIDTH - 40
+    other = ViewerWindow(v.engine, v.engine.config, win.state())       # opened again: as it was left
+    assert other.view.panel_width() == PANEL_WIDTH - 40
+    other.quitting = True
+    other.close()
+    x = _edge(v)
+    _mouse(v, QEvent.MouseButtonDblClick, x)                           # double-click: the standard width
+    _mouse(v, QEvent.MouseButtonRelease, x)
+    assert v.panel_width() == PANEL_WIDTH and v.is_live() and saved[-1] == PANEL_WIDTH
+
+
+def test_channel_column_never_gets_too_big_or_vanishes(win, qapp):
+    v = win.view
+    _drag_edge(v, qapp, 2000)
+    assert v.panel_width() == PANEL_MAX and v._traces[0].panel.size().width() == PANEL_MAX
+    win.resize(480, 600)                                               # a small window: a third of it at most
+    pump(qapp, 0.1)
+    assert v._traces[0].panel.size().width() <= v.glw.width() / 3 + 1 and v.panel_width() == PANEL_MAX
+    win.resize(1400, 860)
+    pump(qapp, 0.1)
+    assert v._traces[0].panel.size().width() == PANEL_MAX                     # and back in a large one
+    _drag_edge(v, qapp, -2000)
+    assert v.panel_width() == PANEL_MIN and v._traces[0].panel.size().width() == PANEL_MIN
+    for bad in ("wide", None, float("nan"), float("inf"), [], -5, 1e9):
+        w = WaveformView(v.engine, v.engine.config, state={"sids": SIDS[:1], "panel": bad})
+        assert PANEL_MIN <= w.panel_width() <= PANEL_MAX
+        w.deleteLater()
+
+
+def test_the_edge_of_the_channel_column_shows_that_it_can_be_moved(win, qapp):
+    v = win.view
+    vp, x, texts = v.glw.viewport(), _edge(v), []
+    v.hoverChanged.connect(texts.append)
+    _mouse(v, QEvent.MouseMove, x, held=Qt.NoButton)
+    assert vp.cursor().shape() == Qt.SplitHCursor and v._traces[0].panel.grip
+    assert "channel column" in texts[-1]
+    _mouse(v, QEvent.MouseMove, x + 200, held=Qt.NoButton)
+    assert vp.cursor().shape() != Qt.SplitHCursor and not v._traces[0].panel.grip
+    _mouse(v, QEvent.MouseMove, x, held=Qt.NoButton)
+    QApplication.sendEvent(vp, QEvent(QEvent.Leave))
+    assert vp.cursor().shape() != Qt.SplitHCursor and not v._traces[0].panel.grip
+    # everywhere else, and with the right button, the mouse does what it always did
+    menus = []
+    v.contextRequested.disconnect()                                    # the menu itself would wait for a choice
+    v.contextRequested.connect(lambda sid, _pos: menus.append(sid))
+    _mouse(v, QEvent.MouseButtonPress, x - 30)
+    _mouse(v, QEvent.MouseMove, x + 40)
+    _mouse(v, QEvent.MouseButtonRelease, x + 40)
+    _mouse(v, QEvent.MouseButtonPress, x, button=Qt.RightButton)
+    _mouse(v, QEvent.MouseButtonRelease, x, button=Qt.RightButton)
+    assert v.panel_width() == PANEL_WIDTH and menus == [SIDS[0]]
+    # overlay and the clean display have the same column
+    v.set_overlay(True)
+    _drag_edge(v, qapp, 30)
+    v.set_overlay(False)
+    v.set_clean(True)
+    _drag_edge(v, qapp, 10)
+    assert _columns(v) == {PANEL_WIDTH + 40}
+    v.set_channels(SIDS + ["XX.NEW.00.HHZ"])                           # a channel added later too
+    assert _columns(v) == {PANEL_WIDTH + 40}
 
 
 def test_filter_design_corners_follow_the_mouse(win, qapp):

@@ -1,8 +1,9 @@
 """Engine - owns everything that runs in the background (plan.md 5.14):
 
   * one thread "seiszone-engine" with its own asyncio loop,
-  * one Link task per enabled source (SeedLinkClient, GcfLink), each with its own stop Event,
-  * the Gecko listeners (Kelunji Gecko recorders connect IN, config["gecko"]["ports"]),
+  * one Link task per enabled source (SeedLinkClient, GcfLink, GeckoLink), each with its own stop Event,
+  * the Gecko listeners (Kelunji Gecko recorders connect IN, config["gecko"]["ports"]; the ones this
+    PC calls are sources: GeckoLink),
   * SeisZone's own SeedLink server (config["seedlink_server"]),
   * SeisZone's own GCF server over UDP (config["gcf_server"], off by default, port 1567),
   * the find port (config["find"], UDP 15670, on): answers "who is here?" of other SeismoVerse PCs
@@ -58,9 +59,9 @@ from .. import paths
 from . import ports, utc_clock
 from .history import RecordedData
 from .gcf_link import GcfLink
-from .gecko import GeckoReceiver
+from .gecko import GeckoLink, GeckoReceiver, serial_key
 from .hub import DataHub
-from .links import RECEIVING
+from .links import CONNECTED, RECEIVING
 from .packet_store import PacketStore
 from .recorder import RecordingManager
 from .seedlink_client import SeedLinkClient
@@ -74,7 +75,7 @@ from .stationxml import ResponseStore
 
 log = logging.getLogger("seiszone")
 
-LINK_CLASSES = {"seedlink": SeedLinkClient, "gcf-udp": GcfLink, "gcf-tcp": GcfLink}
+LINK_CLASSES = {"seedlink": SeedLinkClient, "gcf-udp": GcfLink, "gcf-tcp": GcfLink, "gecko": GeckoLink}
 START_TIMEOUT = 10        # s start() waits for the listeners
 LINK_STOP_WAIT = 3        # s a link gets to say goodbye (BYE, GCFSTOP) before it is cancelled
 SERVER_CLOSE_WAIT = 2     # s for a listener and its connections to close
@@ -90,6 +91,8 @@ LISTEN_SECTIONS = {"gecko": "gecko", "gcf_in": "gcf_client", "seedlink_in": "see
                    "seedlink_server": "seedlink_server"}     # set_listening: what -> config section
 STORE_FLUSH_EVERY = 5.0   # s between flushes of the disk buffer
 STORE_PURGE_EVERY = 600.0  # s between removals of what is older than the buffer keeps
+HISTORY_EVERY = 1800.0    # s between savings of the viewers' last day (for a crash or a power cut)
+HISTORY_SHARE = 0.005     # at most this share of the time goes into it (many channels: less often)
 
 
 def listen_error(port, exc, owner=None):
@@ -162,7 +165,7 @@ class Engine:
         self.responses = ResponseStore()
         self.recorder = RecordingManager(self.hub, self.state, self.config.get("recording", "folder"))
         self._recorder_open = True
-        self.history = RecordedData(self.recording_folders)   # the viewers' look into the recordings
+        self.history = RecordedData(self.recording_folders, self.hub.late_arrival)   # the viewers' look into the recordings
         self.history_path = self._history_path()
         self._history_loaded = False
         self.gecko = GeckoReceiver(self.hub, rename=self.config.get("gecko", "rename") or {})
@@ -211,6 +214,8 @@ class Engine:
         self._last_retry = 0.0
         self._last_flush = 0.0
         self._last_purge = 0.0
+        self._next_history = time.time() + HISTORY_EVERY
+        self._saving_history = False
         self._purging = False
 
     # ================================================================== life cycle
@@ -369,6 +374,17 @@ class Engine:
             log.exception("SeedLink server buffer: clean-up failed")
         finally:
             self._purging = False
+
+    def _save_history(self):
+        t = time.monotonic()
+        try:
+            self.hub.save_history(self.history_path)
+        except Exception:
+            log.exception("viewer history not saved")
+        finally:
+            took = time.monotonic() - t
+            self._next_history = time.time() + max(HISTORY_EVERY, took / HISTORY_SHARE)
+            self._saving_history = False
 
     def _history_path(self):
         """The user's own config: LOCALAPPDATA\\SeisZone\\view_history.npz; another config file
@@ -557,6 +573,17 @@ class Engine:
                  "switched on" if on else "stopped")
         return self.apply_settings()
 
+    def name_gecko(self, serial, names):
+        """Other names for the data of the Gecko `serial`, whichever side makes the connection:
+        names {"net", "sta", "loc"}, only those that differ from its own ({} = its own again).
+        Saved in the naming table and used from its next record on."""
+        table = {k: v for k, v in (self.config.get("gecko", "rename") or {}).items()
+                 if serial_key(k) != serial_key(serial)}
+        if names:
+            table[f"{int(str(serial), 16):08X}"] = dict(names)
+        self.config.update_section("gecko", {"rename": table})
+        self.gecko.rename = GeckoReceiver(self.hub, table).rename
+
     def remove_peer(self, kind, ip):
         """This PC's user removes a computer that sends data here (Sources > Remove): kind "gcf"
         or "seedlink". Its channels leave the lists, its data are no longer used (config
@@ -616,7 +643,7 @@ class Engine:
             "gecko": {"enabled": bool(g.get("enabled", True)), "ports": list(g.get("ports") or []),
                       "listening": self._gecko_ports(), "error": "; ".join(self._gecko_errors.values()),
                       "owner": g_owner, "owner_pid": g_pid,
-                      "links": [dict(x) for x in list(self.gecko.links.values())]},
+                      "links": [dict(x, note=self.gecko.note(x)) for x in list(self.gecko.links.values())]},
             "server": {"enabled": bool(s.get("enabled", True)), "bind": s.get("bind", "0.0.0.0"),
                        "port": self._sl_port or s.get("port"), "listening": self._sl_server is not None,
                        "error": self._sl_error, "owner": s_owner, "owner_pid": s_pid,
@@ -641,7 +668,7 @@ class Engine:
         if cls is None:
             log.error("source %s has an unknown kind %r - not started", src.get("id"), src.get("kind"))
             return
-        link = cls(src, self.hub, self.state)
+        link = cls(src, self.hub, self.state, self.gecko) if cls is GeckoLink else cls(src, self.hub, self.state)
         stop = asyncio.Event()
         task = asyncio.ensure_future(self._run_link(link, stop))
         self._links[src["id"]] = _Running(link, stop, task)
@@ -1400,6 +1427,10 @@ class Engine:
                 if self.store is not None and now - self._last_flush >= STORE_FLUSH_EVERY:
                     self._last_flush = now
                     self.store.flush()
+                if self._history_loaded and self.hub.summaries and not self._saving_history \
+                        and now >= self._next_history:
+                    self._saving_history = True
+                    asyncio.get_running_loop().run_in_executor(None, self._save_history)
                 if self.store is not None and not self._purging and now - self._last_purge >= STORE_PURGE_EVERY:
                     self._last_purge = now
                     self._purging = True
@@ -1449,9 +1480,11 @@ class Engine:
         st = self.status()
         srcs = list(st["sources"].values())
         rec = sum(1 for s in srcs if s["state"] == RECEIVING)
+        geckos = len(st["gecko"]["links"]) + sum(
+            1 for s in srcs if s["kind"] == GeckoLink.kind and s["state"] in (CONNECTED, RECEIVING))
         sessions = [s for s in self.recorder.sessions() if s.get("state") == "recording"]
         return (f"sources {rec}/{len(srcs)} receiving, {len(self.hub.stream_ids())} channels, "
-                f"Gecko links {len(st['gecko']['links'])} ({self._gecko_text()}), "
+                f"Gecko links {geckos} ({self._gecko_text()}), "
                 f"SeedLink server {self._server_text()} with {st['server']['clients']} client(s), "
                 f"GCF server {self._gcf_server_text()} with {st['gcf_server']['clients']} client(s), "
                 f"GCF receiver {self._receiver_text()}, "

@@ -261,7 +261,7 @@ def test_application_end_to_end(tmp_path):
 
         # ---- recording through the engine's recorder
         rid = engine.recorder.start("integration", rec_folder)
-        files = lambda: sorted(glob.glob(os.path.join(rec_folder, "WB.KUM", "*", "*.mseed")))
+        files = lambda: sorted(glob.glob(os.path.join(rec_folder, "**", "WB.KUM.*.mseed"), recursive=True))
         assert pump(app, 10, lambda: len(files()) == 3), "recording files did not appear"
         pump(app, 3)
         assert all(os.path.getsize(p) >= 1024 for p in files())

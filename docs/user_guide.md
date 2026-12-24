@@ -11,7 +11,7 @@ Contents
 1. Install
 2. First start
 3. Add an instrument (only IP address and port)
-4. Kelunji Gecko SMR03 with a USR-W610
+4. Kelunji Gecko recorders with a USR-W610
 5. The main window
 6. The channels table and its colours
 7. The waveform view
@@ -58,6 +58,19 @@ Your recordings, exports, settings and log files are **not** deleted.
   the networks you use. The installer has already added a rule, so usually no question comes.
 * Only one SeismoVerse runs at a time. Starting it again just brings the open window to the front.
 
+### Activation (only in copies that ask for it)
+
+Some copies of SeismoVerse open a window **Activate SeismoVerse** at the first start:
+
+1. Click **Copy** and send the **PC code** to the person who gave you SeismoVerse.
+2. You get an activation file back (its name ends in `.lic`). Save it on this PC, click
+   **Open activation file...** and choose it. SeismoVerse then starts.
+
+The file works on this PC only and needs no internet. You need it once: updates and a new installation of
+SeismoVerse keep the activation. If a file has an end date, SeismoVerse tells you during the last 14 days;
+**Help > Activation...** shows the date and opens a new file. A recording that runs is never stopped by it, and
+your recordings and settings are never changed. A new PC needs a new file.
+
 ## 3. Add an instrument (only IP address and port)
 
 1. Click **Add source** in the toolbar (or press Ctrl+N).
@@ -86,7 +99,8 @@ What you type decides how SeismoVerse reads the instrument:
 | `10.8.0.182`, Port empty | **SeedLink** (miniSEED) on port **18000**, the default. Only if no SeedLink server answers there does it try GCF on 1567 (and says so). |
 | Port `18000` | **SeedLink** only |
 | Port `1567` | **GCF** only (Scream protocol) |
-| Any other port, e.g. `16000` | **SeedLink** on that port first (any SeedLink server: SeisComP, ringserver, another digitiser, another SeismoVerse), then GCF on that port |
+| Port `58772` | **Kelunji Gecko** only (see section 4) |
+| Any other port, e.g. `16000` | **SeedLink** on that port first (any SeedLink server: SeisComP, ringserver, another digitiser, another SeismoVerse), then a Gecko or GCF on that port |
 
 SeismoVerse recognises every SeedLink server by its answer to HELLO, also those that end their
 lines differently or send only one line. If detection finds nothing but you know a SeedLink
@@ -96,13 +110,33 @@ and keeps trying to connect.
 * **SeedLink is the best choice:** after a break (VPN down, PC off) the instrument sends the
   missed data again, so recordings have no gaps. SeismoVerse shows **live data first** and fetches
   the missed time in the background over a second connection; the Sources list then says
-  "live - fetching missed data, 5 h 10 min to go". The first time SeismoVerse reads a station it
-  fetches the instrument's **last day** the same way. **Latency** is always that of the live
+  "Listening - fetching missed data, 5 h 10 min to go". The first time SeismoVerse reads a station it
+  fetches the instrument's **last day** the same way, the newest minutes first (see "Data from before
+  the connection" below). **Latency** is always that of the live
   data (a few seconds; SeismoVerse measures it against UTC from internet time servers, so a
   wrong PC clock does not change it).
 * **GCF (1567)**: use it if SeedLink is switched off on the instrument.
 * You can also add any other SeedLink server on the Internet or your network, for example a
   public data centre server on port 18000.
+
+**Data from before the connection.** After you add an instrument, SeismoVerse shows its live data at
+once and fetches what the instrument measured before that, up to **one day** back: first the last
+15 minutes, then the hour before, then the rest. An open viewer fills up from right to left. How far
+back it can go depends on what the instrument still has:
+
+| Instrument | Where the earlier data come from |
+|---|---|
+| Any SeedLink server | What the server still holds. Many hold a day or more, some only a few minutes (on Güralp units the size of this buffer is a setting on their web page). |
+| Güralp units with a web page (Minimus, Fortimus, Certimus), added with SeedLink **or** GCF | Also from their **memory card**: SeismoVerse asks for exactly what is missing. The unit must record on its card, and its web page (port 80) must be reachable from this PC. |
+| Older GCF digitisers and servers that number their blocks (Scream protocol 4.0) | The blocks the server still holds. |
+| Kelunji Gecko recorders | The recorder itself sends what it could not send before, if it has an SD card. SeismoVerse cannot ask it for more. |
+| Another SeismoVerse PC that sends its data here | Live data from the moment it connects. To get the last day as well, use Add source with that PC's address and port 18000. |
+
+Nothing on the instrument is changed: SeismoVerse only reads. The newest minutes reach a memory card a
+little later than they are measured, so a last small piece can appear some minutes after the rest. A
+channel that is not recorded on the card, or is recorded there at another sample rate, is not filled
+from it; the Log panel says so. When a connection breaks, SeismoVerse goes on where it stopped, also
+after it was closed.
 
 If nothing answers, the notes say why (wrong address, VPN not connected, port closed). You can
 still click **Add anyway as SeedLink**: SeismoVerse then keeps trying to connect in the
@@ -111,10 +145,54 @@ background and starts receiving as soon as the instrument can be reached.
 To remove a source, select it in the Sources list and click **Remove**. **Reconnect** drops
 the connection and opens it again at once.
 
-## 4. Kelunji Gecko SMR03 with a USR-W610
+## 4. Kelunji Gecko recorders with a USR-W610
 
-A Gecko is not added with Add source. Its USR-W610 (serial to WiFi/LAN converter) connects
-**to this PC** and SeismoVerse receives it on TCP port **58772**.
+A Gecko is connected through its USR-W610 (serial to WiFi/LAN converter). There are two ways, and
+both can be used at the same time. The number of Geckos is not limited, and all of them can use
+the **same port 58772**.
+
+| | A. SeismoVerse calls the Gecko | B. The Gecko calls this PC |
+|---|---|---|
+| Set the USR-W610 to | **TCP Server** | **TCP Client** |
+| In SeismoVerse | **Add source** with its IP address and port | nothing to add |
+| Needs | every W610 has its **own fixed IP address** that this PC can reach | this PC has a **fixed IP address** that the W610 can reach |
+
+**Every Gecko needs its own station name.** Two Geckos with the same name become one station and
+their data are mixed. SeismoVerse warns you: "same station name as Gecko ..." on its row in the
+Sources list, and in the Log.
+
+### A. Add a Gecko with its IP address and port
+
+Set up the USR-W610 of each Gecko once (in its own web page, see its manual):
+
+| Setting | Value |
+|---------|-------|
+| Work mode / socket | **TCP Server** |
+| Port | **58772** (the same for every Gecko) |
+| Its own IP address | fixed, and different for every Gecko, e.g. `192.168.1.51`, `192.168.1.52`, `192.168.1.53` |
+| Serial port | as the Gecko's telemetry port is set (the W610 just passes the data through) |
+
+Then, for each Gecko:
+
+1. Click **Add source**. Type its IP address, and `58772` in the **Port** box.
+2. Click **Detect**. SeismoVerse shows the serial number, the site and the channels.
+3. Look at **Station name** (network, station, location). If another instrument uses the name
+   already, a red line says so: type another station name, for example `GK02`.
+4. Click **Add**. The Gecko gets a row of its own in the Sources list, with Start, Stop and Remove.
+
+Good to know:
+
+* When the line breaks, SeismoVerse calls the Gecko again by itself. A Gecko with an SD card then
+  sends what it could not send.
+* If the Gecko is switched off now, **Add anyway as Gecko** adds it; SeismoVerse keeps calling it.
+* If a Gecko gets a new IP address, add it again with the new one: SeismoVerse recognises the
+  serial number and asks whether to use the new address.
+* Several Geckos behind **one** public IP address (one router) need a different outside port each,
+  for example 58772, 58773, 58774, set up in the router. Type that port in the Port box.
+* Add a Gecko on one PC only. Other PCs get its data from that PC (section 10).
+* A USR-W610 from the factory is a TCP Server on port 8899. That port works too.
+
+### B. A Gecko that calls this PC
 
 Set up the USR-W610 once (in its own web page, see its manual):
 
@@ -132,7 +210,9 @@ reservation in the router), otherwise the W610 cannot find it after the address 
 Nothing else is needed on the PC: the firewall rule was made by the installer and SeismoVerse
 listens on 58772 whenever it runs. The Gecko then appears in the Sources list under
 **Gecko receiver :58772** with its serial number and site name, and its channels (network
-SS, station SMR03) appear in the channels table.
+SS, station SMR03) appear in the channels table. More Geckos: set up each W610 the same way, each
+with its own IP address, and give each Gecko its own station name in **Settings > Gecko receiver >
+Naming table** (by serial number).
 
 If the old Gecko SeedLink service of the earlier Gecko setup still runs on this PC, the Gecko
 connects to it instead; see **Gecko recorder does not appear / port in use** in section 13.
@@ -161,7 +241,7 @@ connects to it instead; see **Gecko recorder does not appear / port in use** in 
 * **Channels** (centre): one row per channel (section 6). Tick channels and click **Open viewer** in
   the toolbar to see them live in a viewer window of their own (section 7).
 * **Log** (bottom): what SeismoVerse is doing, also errors and warnings.
-* **Status bar**: sources receiving, Gecko links, SeedLink server clients, recording state,
+* **Status bar**: sources receiving, Gecko links (both ways of section 4), SeedLink server clients, recording state,
   free disk space and the PC clock: "PC clock 19.0 s fast - corrected" means the PC clock is
   wrong, but SeismoVerse uses the correct UTC anyway (to set the PC clock right: Windows Settings >
   Time & language > Date & time > Sync now).
@@ -224,6 +304,13 @@ before SeismoVerse was started:
 * Data that was received but not recorded can be shown in long windows only, and without a
   filter (the note says so). The live data in memory (Settings: "Live data kept in memory")
   always has full detail.
+
+### The channel column
+
+The boxes on the left show the site name, station, channel and units of every trace. Put the mouse on the **right
+edge** of this column (the pointer becomes a double arrow) and **drag it left or right** to make the column narrower or
+wider, for example to read a long site name (2.7.8). It never takes more than a third of the window.
+**Double-click** the edge for the standard width. Each viewer keeps its own width.
 
 ### The bar above the traces
 
@@ -364,15 +451,15 @@ or Calibration), the result also says how many percent the measured one differs.
 Each trace shows its channel name, the minimum and maximum of what is visible, and its filter,
 scale factor and offset when they are set. Breaks in a trace are gaps in the data.
 
-**Live backfill.** When a link was down and the instrument sends the missed data afterwards
-(SeedLink instruments always do: SeismoVerse asks for everything since the last record it got), an
+**Live backfill.** When a link was down and the missed data come afterwards (SeismoVerse asks the
+instrument for everything that is missing, see "Data from before the connection" in section 3), an
 open viewer draws those data into the gap within about two seconds, like the recording gets them.
 You do not need to reopen the viewer. Data older than the live buffer (Settings > Display) are
 shown from the **disk buffer** of the SeedLink server (the last 2 days of every channel, see "The
-data server") and from your recordings - also when nothing is being recorded. Instruments pulled
-over GCF UDP (port 1567) cannot send missed data again yet: their gaps stay. If such an
-instrument can also send SeedLink (a switch in its own web page), add it again with port 18000:
-then it backfills like the others.
+data server") and from your recordings - also when nothing is being recorded. Instruments read
+over GCF (port 1567) get their missed data from their memory card. A GCF instrument without a
+memory card and web page cannot send them again: its gaps stay. If it can also send SeedLink (a
+switch in its own web page), add it again with port 18000.
 
 ## 8. Recording
 
@@ -404,15 +491,21 @@ Start a recording:
 Where the files go:
 
 ```
-<folder>\WB.KUM\2026-03-14\WB.KUM.0J.HNZ_20260314_1000_1100.mseed   (one file per channel)
-<folder>\WB.KUM\2026-03-14\WB.KUM_20260314_1000_1100.mseed          (one file per station)
+<folder>\2026\03\14\KUMARI\10\WB.KUM.0J.HNZ_20260314_1000_1100.mseed   (one file per channel)
+<folder>\2026\03\14\KUMARI\10\WB.KUM_20260314_1000_1100.mseed          (one file per station)
 <folder>\recording_log.txt
 ```
 
-The name holds the date, the start and the end time of the file (UTC, HHMM): the files above
+The folders are **Year \ Month \ Day \ Project \ Hour** (2.7.8), all in UTC. The project is the site name of the
+instrument, the one on top of its label box in the viewer; an instrument without a site name uses its station code
+(`WB.KUM`). Characters Windows does not allow in a folder name become a space. When the site name changes, the next
+hour goes into a folder of the new name.
+
+The name of the file holds the date, the start and the end time of the file (UTC, HHMM): the files above
 hold 10:00 to 11:00 UTC. The last file of a day ends at `2400`. Files recorded by SeismoVerse 1.7
 and older are named `WB.KUM.0J.HNZ__20260314T100000Z.mseed`; they are still found by the
-viewers and the export, and are never renamed.
+viewers and the export, and are never renamed. So are the recordings of 2.7.7 and older, which lie in
+`<folder>\WB.KUM\2026-03-14\`: they stay where they are.
 
 **When the computer was switched off or restarted while recording:** the recording goes on by
 itself when SeismoVerse starts again. For SeedLink instruments SeismoVerse asks each instrument for
@@ -601,7 +694,7 @@ Click **Settings**. Changes take effect when you click OK; ports are reopened at
 
 * **Gecko receiver**: on/off, the TCP port(s) (default 58772, several ports separated by
   commas), and a naming table to give a Gecko's data other network / station / location codes
-  (by serial number).
+  (by serial number; also for the Geckos of Add source).
 * **SeedLink server**: on/off, listen address (0.0.0.0 = all networks, 127.0.0.1 = only this
   PC), port (default 18000; SeismoVerse 1.0.0 used 18010 and moves it to 18000 by itself), organization name.
 * **Recording**: default folder, file length, one file per channel or per station.
@@ -657,10 +750,41 @@ SeismoVerse starts again.
 * Wrong port: SeedLink is 18000, GCF is 1567. Remove the source and add it again with Detect.
 * Click **Reconnect** on the source, and look at the **Log** panel for the reason.
 
+**A viewer shows only the time since the instrument was connected**
+
+* Give it a moment: the Sources list says "Listening - fetching ... to go" while earlier data come.
+* The **Log** panel says where the earlier data came from and where they begin, or why there are none.
+* "its web page (port 80) is not reachable": open `http://` and the instrument's address in a web
+  browser on this PC. If the page does not open, the VPN or a firewall lets only the data ports
+  through, and the memory card cannot be read.
+* "is not recorded on the instrument's memory card": switch on the recording of that channel in the
+  instrument's own web page.
+* Versions before 2.7.6 often stopped early. Install the newest version; it fills the holes of the
+  last day by itself.
+
+**Add source finds no Gecko, or its row says "No data"**
+
+* "nothing answers on port 58772 there": the USR-W610 must be a **TCP Server** with this port, and the
+  address must be that of the W610. Type `ping` and the address in a Command Prompt to test it.
+* "the Gecko does not answer": the W610 is reached, but not the Gecko behind it. Check the cable, that
+  the Gecko is on, and that the serial settings (speed) of the W610 are those of the Gecko's
+  telemetry port.
+* "a program that receives Geckos answers there": the address is that of a computer. Type the
+  address of the W610.
+* "another Gecko answers here": the recorder at this address has another serial number than the one you
+  added (recorders exchanged, or IP addresses swapped). Remove the source and add it again.
+
+**I added several Geckos, but only one station appears**
+
+* They have the same station name. The Sources list and the Log say "same station name as Gecko ...".
+  Give each serial number its own station name in **Settings > Gecko receiver > Naming table**.
+* Two USR-W610 with the same own IP address disturb each other: give each one its own.
+
 **The Gecko does not connect (nothing under "Gecko receiver")**
 
 * SeismoVerse must be running (in the window or the tray).
-* The USR-W610 must be a **TCP Client** to **this PC's current IP address**, port **58772**.
+* The USR-W610 must be a **TCP Client** to **this PC's current IP address**, port **58772** (a TCP
+  Server is added with Add source instead, section 4 A).
   If the PC's IP address changed, change it in the W610 (or give the PC a fixed address).
 * Firewall: the installer adds the rule "SeismoVerse". If you use other security software, allow
   SeismoVerse or TCP port 58772 there too. Check in Windows Defender Firewall > Advanced settings
@@ -725,6 +849,7 @@ Look in the Log panel, or open the log file (Help > Log folder). Send the newest
 | Program log | `%LOCALAPPDATA%\SeismoVerse\logs\seismoverse.log` (Help > Log folder) |
 | Settings and sources | `%APPDATA%\SeismoVerse\config.json` |
 | Running recordings, SeedLink positions | `%APPDATA%\SeismoVerse\state.json` |
+| Activation of this PC (only in copies that ask for it) | `%APPDATA%\SeismoVerse\activation.lic` |
 | StationXML (instrument responses) | `%APPDATA%\SeismoVerse\stationxml` |
 | SeedLink server disk buffer | `%LOCALAPPDATA%\SeismoVerse\ServerBuffer` |
 | The program | `C:\Program Files\SeismoVerse` |
@@ -757,3 +882,12 @@ Instruments, settings and recordings are kept; running recordings continue. **La
 at the next daily check; **Skip this version** stops the daily check from offering it (Help >
 Check for updates still shows it). Without internet nothing happens; the installer can always be
 copied to a PC and run by hand.
+
+## 16. About, copyright and licences
+
+**About** (toolbar or Help menu) shows the version. In a copy with an owner it also shows the owner, the
+email addresses and the copyright: the program may not be copied, changed or passed on without the owner's written
+permission, except where the law allows it.
+
+SeismoVerse is made with Qt and other open-source parts. They belong to their own authors and keep their own
+licences: **Help > Open-source licences** opens the list with the full texts.

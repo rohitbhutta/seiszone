@@ -17,7 +17,7 @@ import time
 
 import pytest
 
-from seiszone import VERSION
+from seiszone import VERSION, edition
 from seiszone.core import ed25519, updater
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -27,8 +27,13 @@ TEST_SECRET = bytes(range(32))                         # the tests' own publishe
 TEST_PUBLIC = ed25519.public_key(TEST_SECRET).hex()
 
 
-def signature(version="9.1.0", sha=SETUP_SHA, secret=TEST_SECRET):
-    return base64.b64encode(ed25519.sign(secret, updater.signed_message(version, sha))).decode() + "\n"
+ARNAB_BYTES = os.urandom(200_000)                     # the Arnab edition's installer (2.7.5)
+ARNAB_SHA = hashlib.sha256(ARNAB_BYTES).hexdigest()
+
+
+def signature(version="9.1.0", sha=SETUP_SHA, secret=TEST_SECRET, edition_key="main"):
+    msg = updater.signed_message(version, sha, edition_key)
+    return base64.b64encode(ed25519.sign(secret, msg)).decode() + "\n"
 
 
 @pytest.fixture(autouse=True)
@@ -50,6 +55,7 @@ class FakeGitHub:
         self.paths = []
         self.setup = SETUP_BYTES
         self.agents = []
+        self.arnab = None        # {"setup", "sha_text", "sig_text"}: the release also has the Arnab edition
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -71,6 +77,11 @@ class FakeGitHub:
                     if fake.mode != "no-sig":
                         assets.append({"name": "SeismoVerseSetup.exe.sig", "size": 90,
                                        "browser_download_url": base + "/dl/SeismoVerseSetup.exe.sig"})
+                    if fake.arnab is not None:
+                        for name in ("SeismoVerseSetup-Arnab.exe", "SeismoVerseSetup-Arnab.exe.sha256",
+                                     "SeismoVerseSetup-Arnab.exe.sig"):
+                            assets.append({"name": name, "size": len(fake.arnab["setup"]),
+                                           "browser_download_url": base + "/dl/" + name})
                     body = {"tag_name": "v9.1.0", "name": "SeismoVerse 9.1.0", "body": "## New\n* faster",
                             "html_url": "https://github.com/o/r/releases/tag/v9.1.0", "assets": assets}
                     return self._send(200, json.dumps(body).encode())
@@ -88,6 +99,11 @@ class FakeGitHub:
                     return self._send(200, fake.sig_text.encode(), "application/octet-stream")
                 if self.path == "/dl/SeismoVerseSetup.exe.sha256":
                     return self._send(200, fake.sha_text.encode(), "application/octet-stream")
+                arnab = {"/dl/SeismoVerseSetup-Arnab.exe": "setup", "/dl/SeismoVerseSetup-Arnab.exe.sha256": "sha_text",
+                         "/dl/SeismoVerseSetup-Arnab.exe.sig": "sig_text"}
+                if fake.arnab is not None and self.path in arnab:
+                    body = fake.arnab[arnab[self.path]]
+                    return self._send(200, body if isinstance(body, bytes) else body.encode(), "application/octet-stream")
                 self._send(404, b"{}")
 
             def _send(self, code, body, ctype="application/json"):
@@ -198,6 +214,73 @@ def test_signature_must_be_the_publishers_and_for_this_version(gh):
     assert updater.signature_ok("1.0.0", "a" * 64, b"\x00" * 64, keys=None) is False
 
 
+# --------------------------------------------------------------------------------------------
+# 2.7.5: editions - one release carries every edition's installer; each copy takes its own
+# --------------------------------------------------------------------------------------------
+
+def arnab_release(gh, setup=ARNAB_BYTES, sha=ARNAB_SHA, sig=None):
+    gh.arnab = {"setup": setup, "sha_text": f"{sha}  SeismoVerseSetup-Arnab.exe\n",
+                "sig_text": sig if sig is not None else signature(sha=sha, edition_key="arnab")}
+
+
+@pytest.fixture
+def as_arnab(monkeypatch):
+    monkeypatch.setattr(edition, "current", lambda: edition.EDITIONS["arnab"])
+
+
+def test_main_signed_message_unchanged():
+    """Copies already installed (2.7.3, 2.7.4) check this exact text: the main edition keeps it."""
+    assert updater.signed_message("9.1.0", "AB" * 32) == \
+        b"SeismoVerse release\nversion 9.1.0\nsha256 " + b"ab" * 32 + b"\n"
+    assert updater.signed_message("9.1.0", "ab" * 32, "arnab") == \
+        b"SeismoVerse release\nedition arnab\nversion 9.1.0\nsha256 " + b"ab" * 32 + b"\n"
+
+
+def test_asset_names_per_edition():
+    assert updater.asset_names(edition.EDITIONS["main"]) == (
+        "SeismoVerseSetup.exe", "SeismoVerseSetup.exe.sha256", "SeismoVerseSetup.exe.sig")
+    assert updater.asset_names(edition.EDITIONS["arnab"]) == (
+        "SeismoVerseSetup-Arnab.exe", "SeismoVerseSetup-Arnab.exe.sha256", "SeismoVerseSetup-Arnab.exe.sig")
+
+
+def test_signature_binds_the_edition():
+    keys = (TEST_PUBLIC,)
+    main_sig = ed25519.sign(TEST_SECRET, updater.signed_message("9.1.0", SETUP_SHA))
+    arnab_sig = ed25519.sign(TEST_SECRET, updater.signed_message("9.1.0", SETUP_SHA, "arnab"))
+    assert updater.signature_ok("9.1.0", SETUP_SHA, main_sig, keys=keys, edition_key="main")
+    assert not updater.signature_ok("9.1.0", SETUP_SHA, main_sig, keys=keys, edition_key="arnab")
+    assert updater.signature_ok("9.1.0", SETUP_SHA, arnab_sig, keys=keys, edition_key="arnab")
+    assert not updater.signature_ok("9.1.0", SETUP_SHA, arnab_sig, keys=keys, edition_key="main")
+
+
+def test_main_copy_ignores_other_editions_assets(gh):
+    arnab_release(gh)
+    rel = updater.latest_release(repo="o/r", api=gh.api)
+    assert rel.setup_url.endswith("/dl/SeismoVerseSetup.exe") and rel.sha256 == SETUP_SHA
+
+
+def test_arnab_copy_gets_its_own_installer(gh, as_arnab, tmp_path):
+    arnab_release(gh)
+    rel = updater.latest_release(repo="o/r", api=gh.api)
+    assert rel.setup_url.endswith("/dl/SeismoVerseSetup-Arnab.exe") and rel.sha256 == ARNAB_SHA
+    assert rel.setup_size == len(ARNAB_BYTES)
+    path = updater.download(rel, folder=str(tmp_path))
+    assert open(path, "rb").read() == ARNAB_BYTES
+
+
+def test_arnab_copy_needs_its_own_installer(gh, as_arnab):
+    """A release without the Arnab installer: said so - the main installer is never taken instead."""
+    with pytest.raises(updater.UpdateError, match="SeismoVerseSetup-Arnab.exe"):
+        updater.latest_release(repo="o/r", api=gh.api)
+
+
+def test_arnab_copy_refuses_the_main_installer_under_its_name(gh, as_arnab):
+    """The main installer, its checksum and its (main) signature put under the Arnab names."""
+    arnab_release(gh, setup=SETUP_BYTES, sha=SETUP_SHA, sig=signature())
+    with pytest.raises(updater.UpdateError, match="not signed by the SeismoVerse publisher"):
+        updater.latest_release(repo="o/r", api=gh.api)
+
+
 def test_only_github_https_addresses(gh, monkeypatch, tmp_path):
     monkeypatch.setattr(updater, "REQUIRE_HTTPS", True)
     with pytest.raises(updater.UpdateError, match="not GitHub"):
@@ -298,8 +381,9 @@ def test_publish_signing_key(tmp_path, monkeypatch):
     with pytest.raises(publish.PublishError, match="not in core/updater.py TRUSTED_KEYS"):
         publish.load_key(str(key), trusted=("00" * 32,))
     secret = publish.load_key(str(key), trusted=(pub,))
-    out = tmp_path / "x.sig"
-    sig = publish.write_sig_file(SETUP_SHA, secret, version="9.1.0", out=str(out))
+    monkeypatch.setattr(publish, "DIST", str(tmp_path))
+    sig = publish.write_sig_file(SETUP_SHA, secret, edition.EDITIONS["main"], version="9.1.0")
+    out = tmp_path / "SeismoVerseSetup.exe.sig"
     assert base64.b64decode(out.read_text()) == sig
     assert updater.signature_ok("9.1.0", SETUP_SHA, sig, keys=(pub,))
     assert not updater.signature_ok("9.1.1", SETUP_SHA, sig, keys=(pub,))
@@ -307,42 +391,140 @@ def test_publish_signing_key(tmp_path, monkeypatch):
     assert len(updater.TRUSTED_KEYS) == 1 and len(bytes.fromhex(updater.TRUSTED_KEYS[0])) == 32
 
 
+def built(tmp_path, monkeypatch, publish, keys=("main", "arnab")):
+    """A finished build in tmp_path (publish.DIST / WORK): each edition's installer and the answer of
+    its program to --version; the tests' signing key."""
+    dist, work, key = tmp_path / "dist", tmp_path / "work", tmp_path / "signing.key"
+    dist.mkdir(exist_ok=True)
+    work.mkdir(exist_ok=True)
+    key.write_text(TEST_SECRET.hex() + "\n")
+    for name, value in (("DIST", dist), ("WORK", work), ("KEY_FILE", key)):
+        monkeypatch.setattr(publish, name, str(value))
+    monkeypatch.setattr(publish, "TRUSTED_KEYS", (TEST_PUBLIC,))
+    for k in keys:
+        e = edition.EDITIONS[k]
+        setup, _, _, check = publish.files(e)
+        with open(check, "w") as fh:                               # build.py records the installer it made
+            fh.write(f"{edition.version_line(e)}\nexit code 0\n"
+                     f"installer sha256 {SETUP_SHA if k == 'main' else ARNAB_SHA}\n")
+        os.utime(check, (time.time() - 60, time.time() - 60))
+        with open(setup, "wb") as fh:
+            fh.write(SETUP_BYTES if k == "main" else ARNAB_BYTES)
+    return dist
+
+
 def test_publish_checks_the_build_and_writes_the_checksum(tmp_path, monkeypatch):
     publish = _publish()
-    setup = tmp_path / "SeismoVerseSetup.exe"
-    check = tmp_path / "version_check.txt"
-    sha = tmp_path / "SeismoVerseSetup.exe.sha256"
-    sig = tmp_path / "SeismoVerseSetup.exe.sig"
-    key = tmp_path / "signing.key"
-    key.write_text(TEST_SECRET.hex() + "\n")
-    monkeypatch.setattr(publish, "SETUP", str(setup))
-    monkeypatch.setattr(publish, "VERSION_CHECK", str(check))
-    monkeypatch.setattr(publish, "SHA_FILE", str(sha))
-    monkeypatch.setattr(publish, "SIG_FILE", str(sig))
-    monkeypatch.setattr(publish, "KEY_FILE", str(key))
-    monkeypatch.setattr(publish, "TRUSTED_KEYS", (TEST_PUBLIC,))
+    main_e, arnab_e = edition.EDITIONS["main"], edition.EDITIONS["arnab"]
+    dist = built(tmp_path, monkeypatch, publish, keys=())
+    setup, sha, sig, check = publish.files(main_e)
+    assert os.path.basename(setup) == "SeismoVerseSetup.exe" and check.endswith("version_check_main.txt")
     with pytest.raises(publish.PublishError, match="missing"):
-        publish.check_build()
-    check.write_text("SeismoVerse 0.0.1\nexit code 0\n")
-    setup.write_bytes(SETUP_BYTES)
+        publish.check_build(main_e)
+    with open(check, "w") as fh:
+        fh.write("SeismoVerse 0.0.1\nexit code 0\n")
+    with open(setup, "wb") as fh:
+        fh.write(SETUP_BYTES)
     with pytest.raises(publish.PublishError, match="not version"):
-        publish.check_build()
-    check.write_text(f"SeismoVerse {VERSION}\nexit code 0\n")
-    os.utime(setup, (time.time() - 3600, time.time() - 3600))     # an installer older than the build
-    with pytest.raises(publish.PublishError, match="older than the last build"):
-        publish.check_build()
-    os.utime(setup, None)
-    publish.check_build()
-    assert publish.write_sha_file() == SETUP_SHA
-    assert sha.read_text() == f"{SETUP_SHA}  SeismoVerseSetup.exe\n"
+        publish.check_build(main_e)
+    with open(check, "w") as fh:                                  # the Arnab program under the main name
+        fh.write(f"SeismoVerse {VERSION} (edition arnab)\nexit code 0\n")
+    with pytest.raises(publish.PublishError, match="not version"):
+        publish.check_build(main_e)
+    with open(check, "w") as fh:                                  # an older build's installer
+        fh.write(f"SeismoVerse {VERSION}\nexit code 0\ninstaller sha256 {'0' * 64}\n")
+    with pytest.raises(publish.PublishError, match="not the installer the last build made"):
+        publish.check_build(main_e)
+    with open(check, "w") as fh:
+        fh.write(f"SeismoVerse {VERSION}\nexit code 0\ninstaller sha256 {SETUP_SHA}\n")
+    publish.check_build(main_e)
+    assert publish.write_sha_file(main_e) == SETUP_SHA
+    assert open(sha).read() == f"{SETUP_SHA}  SeismoVerseSetup.exe\n"
+    # one release with every edition's three files, main first
     cmd = publish.release_command("notes.md", repo="o/r")
-    assert cmd[:4] == ["gh", "release", "create", f"v{VERSION}"] and cmd[4:7] == [str(setup), str(sha), str(sig)]
+    names = ["SeismoVerseSetup.exe", "SeismoVerseSetup.exe.sha256", "SeismoVerseSetup.exe.sig",
+             "SeismoVerseSetup-Arnab.exe", "SeismoVerseSetup-Arnab.exe.sha256", "SeismoVerseSetup-Arnab.exe.sig"]
+    assert cmd[:4] == ["gh", "release", "create", f"v{VERSION}"] and cmd[4:10] == [str(dist / n) for n in names]
     assert cmd[cmd.index("--repo") + 1] == "o/r" and "--latest" in cmd
-    # a dry run publishes nothing (gh is never called)
+    # a dry run publishes nothing (gh is never called), and signs each edition's installer for its edition
+    built(tmp_path, monkeypatch, publish)
     monkeypatch.setattr(publish, "_gh", lambda *a, **k: pytest.fail("gh called in a dry run"))
     monkeypatch.setattr(publish.subprocess, "run", lambda *a, **k: pytest.fail("command run in a dry run"))
     assert publish.main(["--notes", "Faster viewers", "--dry-run"]) == 0
-    assert updater.signature_ok(VERSION, SETUP_SHA, base64.b64decode(sig.read_text()), keys=(TEST_PUBLIC,))
+    keys = (TEST_PUBLIC,)
+    main_sig = base64.b64decode(open(publish.files(main_e)[2]).read())
+    arnab_sig = base64.b64decode(open(publish.files(arnab_e)[2]).read())
+    assert updater.signature_ok(VERSION, SETUP_SHA, main_sig, keys=keys, edition_key="main")
+    assert updater.signature_ok(VERSION, ARNAB_SHA, arnab_sig, keys=keys, edition_key="arnab")
+    assert not updater.signature_ok(VERSION, ARNAB_SHA, arnab_sig, keys=keys, edition_key="main")
+    assert open(publish.files(arnab_e)[1]).read() == f"{ARNAB_SHA}  SeismoVerseSetup-Arnab.exe\n"
+
+
+def test_publish_signs_only_the_installers_the_build_made(tmp_path, monkeypatch):
+    """An installer compiled by hand after the build (e.g. ISCC around the Arnab program folder,
+    written as SeismoVerseSetup.exe) is newer than the build's answer, but not the installer the
+    build made: it is refused, so no copy is switched to another edition."""
+    publish = _publish()
+    built(tmp_path, monkeypatch, publish)
+    main_e = edition.EDITIONS["main"]
+    setup, _, _, check = publish.files(main_e)
+    publish.check_build(main_e)
+    with open(setup, "wb") as fh:
+        fh.write(ARNAB_BYTES)
+    with pytest.raises(publish.PublishError, match="not the installer the last build made"):
+        publish.check_build(main_e)
+    with open(setup, "wb") as fh:                                  # the right installer, but no record of it
+        fh.write(SETUP_BYTES)
+    with open(check, "w") as fh:
+        fh.write(f"SeismoVerse {VERSION}\nexit code 0\n")
+    os.utime(check, (time.time() - 60, time.time() - 60))
+    with pytest.raises(publish.PublishError, match="not the installer the last build made"):
+        publish.check_build(main_e)
+
+
+def test_publish_accepts_the_installers_the_build_made(tmp_path, monkeypatch):
+    """build.py and publish.py together: build.py adds each installer's SHA-256 to its version
+    check after Inno Setup wrote the installer (so the check is the newer file), and publish.py
+    finds every edition's installer and check where build.py put them and accepts them."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("seiszone_build", os.path.join(ROOT, "installer", "build.py"))
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    publish = _publish()
+    for mod in (build, publish):
+        monkeypatch.setattr(mod, "DIST", str(tmp_path))
+        monkeypatch.setattr(mod, "WORK", str(tmp_path))
+    monkeypatch.setattr(build, "EDITION_MODULE", str(tmp_path / "_build_edition.py"))
+
+    def program(clean, e):
+        with open(build.version_check_path(e), "w") as fh:
+            fh.write(f"{edition.version_line(e)}\nexit code 0\n")
+
+    def installer(e):
+        path = build.setup_path(e)
+        with open(path, "wb") as fh:
+            fh.write(e.key.encode() * 1000)
+        os.utime(path, (time.time() - 30, time.time() - 30))      # Inno Setup finished a while ago
+        return path
+
+    monkeypatch.setattr(build, "pyinstaller", program)
+    monkeypatch.setattr(build, "installer", installer)
+    for e in edition.EDITIONS.values():
+        build.build_edition(e, clean=False, with_installer=True)
+    for e in edition.EDITIONS.values():
+        publish.check_build(e)
+
+
+def test_publish_refuses_when_an_edition_is_missing(tmp_path, monkeypatch, capsys):
+    """Every release carries every edition: with one installer missing nothing is published (and
+    nothing is signed), so no copy is left without its update."""
+    publish = _publish()
+    built(tmp_path, monkeypatch, publish, keys=("main",))
+    monkeypatch.setattr(publish, "_gh", lambda *a, **k: pytest.fail("gh called"))
+    monkeypatch.setattr(publish.subprocess, "run", lambda *a, **k: pytest.fail("command run"))
+    assert publish.main(["--dry-run"]) == 1
+    assert "SeismoVerseSetup-Arnab.exe" in capsys.readouterr().err
+    assert not os.path.exists(publish.files(edition.EDITIONS["main"])[2])
 
 
 def test_publish_takes_whats_new_from_the_changelog(tmp_path, monkeypatch, capsys):
@@ -350,15 +532,7 @@ def test_publish_takes_whats_new_from_the_changelog(tmp_path, monkeypatch, capsy
     version without an entry there is not published (also not with --notes)."""
     from seiszone import whats_new
     publish = _publish()
-    setup, check, key = tmp_path / "SeismoVerseSetup.exe", tmp_path / "version_check.txt", tmp_path / "signing.key"
-    setup.write_bytes(SETUP_BYTES)
-    check.write_text(f"SeismoVerse {VERSION}\nexit code 0\n")
-    os.utime(check, (time.time() - 60, time.time() - 60))
-    key.write_text(TEST_SECRET.hex() + "\n")
-    for name, value in (("SETUP", setup), ("VERSION_CHECK", check), ("SHA_FILE", tmp_path / "s.sha256"),
-                        ("SIG_FILE", tmp_path / "s.sig"), ("KEY_FILE", key)):
-        monkeypatch.setattr(publish, name, str(value))
-    monkeypatch.setattr(publish, "TRUSTED_KEYS", (TEST_PUBLIC,))
+    built(tmp_path, monkeypatch, publish)
     monkeypatch.setattr(publish, "_gh", lambda *a, **k: pytest.fail("gh called in a dry run"))
     monkeypatch.setattr(publish.subprocess, "run", lambda *a, **k: pytest.fail("command run in a dry run"))
     assert publish.release_notes() == whats_new.release_notes(VERSION)

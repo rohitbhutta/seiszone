@@ -1,4 +1,6 @@
-// SeismoVerse user manual (Word). Usage: node make_manual.js <shots dir> <icon png> <out.docx>
+// SeismoVerse user manual (Word). Usage: node make_manual.js <shots dir> <icon png> <out.docx> [edition]
+// The edition ("main" when left out) decides the owner, the copyright, the installer's name and whether
+// the manual has the activation section; shots.py wrote them into <shots dir>/editions.json.
 const fs = require("fs");
 const path = require("path");
 const {
@@ -7,8 +9,12 @@ const {
   PageNumber, PageBreak, TabStopType, Bookmark, InternalHyperlink,
 } = require("docx");
 
-const [SHOTS, ICON, OUT] = process.argv.slice(2);
-const VERSION = "2.7.3";
+const [SHOTS, ICON, OUT, EDITION = "main"] = process.argv.slice(2);
+const INFO = JSON.parse(fs.readFileSync(path.join(SHOTS, "editions.json"), "utf8"));
+const VERSION = INFO.version;
+const ED = INFO.editions[EDITION];
+if (!ED) throw new Error(`no edition ${EDITION} in editions.json`);
+const SETUP = ED.setup;
 const TEAL = "1F8A7E";
 const DARK = "1B2A33";
 const MUTED = "5B6B73";
@@ -117,7 +123,7 @@ BULLETS([
   "see many channels at once in **viewer windows**, with filters, spectra, spectrograms and analysis tools;",
   "**record** channels without gaps, also across network breaks and restarts of the PC;",
   "**export** any time window to miniSEED files;",
-  "receive **Gecko recorders** that connect to this PC by themselves;",
+  "receive **Gecko recorders**, any number of them, added with their IP address or connecting to this PC by themselves;",
   "offer all data to other computers with its own **SeedLink server** (port 18000), including the last two days kept on disk.",
 ]);
 H2("About this manual");
@@ -127,26 +133,51 @@ BULLETS([
   "All times in SeismoVerse are **UTC**.",
   "Inside the program, press **F1** (or **Help > User guide**) for the detailed technical guide.",
 ]);
+if (ED.owner) {
+  H2("Copyright");
+  P(`**${ED.copyright}**`);
+  P(ED.terms);
+  P(`This manual belongs to the same owner. For permission or questions write to ${ED.emails.map((e) => `**${e}**`).join(" or ")}.`);
+}
 
 // ---------------------------------------------------------------------------------------------
 H1("2. Installing and updating");
 H2("Install");
-P("Download **SeismoVerseSetup.exe** from **github.com/rohitbhutta/seismoverse-releases** (**Releases**, the newest version is at the top). It works on any 64-bit Windows 11 computer and on Windows 10 version 1809 or newer (64-bit). Windows 7 and 8 are not supported.");
+P((ED.activation
+  ? `You get the installer **${SETUP}** from the person who gave you SeismoVerse.`
+  : `Download **${SETUP}** from **github.com/rohitbhutta/seismoverse-releases** (**Releases**, the newest version is at the top).`)
+  + " It works on any 64-bit Windows 11 computer and on Windows 10 version 1809 or newer (64-bit). Windows 7 and 8 are not supported.");
 STEPS([
-  "Run **SeismoVerseSetup.exe**. If Windows shows **Windows protected your PC**, click **More info** and then **Run anyway** (the installer is not signed with a certificate).",
+  `Run **${SETUP}**. If Windows shows **Windows protected your PC**, click **More info** and then **Run anyway** (the installer is not signed with a certificate).`,
   "Windows asks for administrator permission: click **Yes**. Setup needs it only to copy the program to `C:\\Program Files\\SeismoVerse` and to add one Windows Firewall rule. SeismoVerse itself always runs with your normal user rights.",
   "Choose whether you want a desktop icon. A Start menu icon is always made.",
   "If the old Gecko SeedLink service is installed on the PC, leave **Stop and disable the old Gecko SeedLink service** ticked, so your Gecko recorder connects to SeismoVerse (see chapter 5).",
   "At the end leave **Launch SeismoVerse** ticked and click **Finish**.",
 ]);
 P("The firewall rule is called **SeismoVerse**. It lets Gecko recorders (port 58772) and other programs (the SeedLink server, port 18000) connect to this PC.");
+if (ED.activation) {
+  H2("Activate SeismoVerse (once on each PC)");
+  P("At the first start SeismoVerse shows the code of your PC and asks for an activation file. Every PC has its own code and needs its own file.");
+  IMG(`12_activate_${EDITION}.png`, "Activate SeismoVerse: the PC code (an example) and the button that opens the activation file.", 480);
+  STEPS([
+    `Click **Copy** next to the PC code and send the code to ${ED.emails.map((e) => `**${e}**`).join(" or ")}, or to the person who gave you SeismoVerse.`,
+    "You get an activation file back. Its name ends in `.lic`. Save it on this PC, for example in **Downloads**. If you closed SeismoVerse in the meantime, start it again: it shows the same code.",
+    "Click **Open activation file...** and choose the file. SeismoVerse starts.",
+  ]);
+  BULLETS([
+    "Activation needs no internet on this PC. The code is made from the PC's parts and holds no personal data.",
+    "Restarts, Windows updates, new versions of SeismoVerse and one changed part of the PC keep the activation. On another PC, or when several parts are new (for example the motherboard and Windows), SeismoVerse asks again: send the new code.",
+    "If your activation has an end date, SeismoVerse tells you during the last 14 days. **Help > Activation...** shows the date, the PC code, and opens a new file. A recording that runs is never stopped by it, and your recordings are always kept.",
+    "Each Windows user of the PC opens the file once. Keep the file: you need it again after the settings folder was deleted.",
+  ]);
+}
 H2("Update to a new version");
 STEPS([
-  "Run the new **SeismoVerseSetup.exe**. You do not need to uninstall the old version first.",
+  `Run the new **${SETUP}**. You do not need to uninstall the old version first.`,
   "If SeismoVerse is running, setup says it will be closed. Click **OK**. Recordings that were running continue by themselves when SeismoVerse starts again.",
   "Finish the setup as above.",
 ]);
-NOTE("An update installs into the same program folder as before and keeps your instruments, settings and recordings. SeismoVerse can also download and install updates by itself (chapter 13).");
+NOTE("An update installs into the same program folder as before and keeps your instruments, settings" + (ED.activation ? ", activation" : "") + " and recordings. SeismoVerse can also download and install updates by itself (chapter 13).");
 H2("Uninstall");
 P("Open **Windows Settings > Apps**, choose **SeismoVerse** and click **Uninstall**. This removes the program and the firewall rule. Your recordings, exports, settings and log files are **not** deleted.");
 
@@ -189,11 +220,21 @@ TABLE(["You type", "SeismoVerse reads"], [
   ["IP address, Port empty", "**SeedLink** on port **18000** (the default). Only if nothing answers there does it try GCF on port 1567, and says so."],
   ["Port `18000`", "SeedLink only."],
   ["Port `1567`", "GCF only."],
-  ["Any other port, e.g. `16000`", "SeedLink on that port first (any SeedLink server: an instrument, SeisComP, ringserver or another SeismoVerse), then GCF on that port."],
+  ["Port `58772`", "A Gecko recorder only (see chapter 5)."],
+  ["Any other port, e.g. `16000`", "SeedLink on that port first (any SeedLink server: an instrument, SeisComP, ringserver or another SeismoVerse), then a Gecko or GCF on that port."],
 ], [1.2, 3]);
 H2("Why SeedLink is the best choice");
-P("After a break (VPN down, PC switched off) a SeedLink instrument sends the missed data again, so viewers and recordings have **no gaps**. SeismoVerse shows the live data first and fetches the missed time in the background; the Sources list then says for example \"live - fetching missed data, 5 h 10 min to go\". The first time it reads a station it also fetches the instrument's last day.");
-P("Use GCF (port 1567) only when SeedLink is switched off on the instrument. Gaps in GCF data cannot be filled later.");
+P("After a break (VPN down, PC switched off) a SeedLink instrument sends the missed data again, so viewers and recordings have **no gaps**. SeismoVerse shows the live data first and fetches the missed time in the background; the Sources list then says for example \"Listening - fetching missed data, 5 h 10 min to go\". The first time it reads a station it also fetches the instrument's last day.");
+P("Use GCF (port 1567) only when SeedLink is switched off on the instrument.");
+H2("Data from before the connection");
+P("After you add an instrument, SeismoVerse shows its live data at once and fetches what the instrument measured before that, up to **one day** back: first the last 15 minutes, then the hour before, then the rest. An open viewer fills up by itself. How far back it can go depends on what the instrument still has:");
+TABLE(["Instrument", "Where the earlier data come from"], [
+  ["Any SeedLink server", "What the server still holds: a day or more, or only a few minutes (on Güralp units the size of this buffer is a setting on their web page)."],
+  ["Güralp units with a web page (Minimus, Fortimus, Certimus), added with SeedLink or GCF", "Also from their **memory card**. The unit must record on its card, and its web page (port 80) must be reachable from this PC."],
+  ["Older GCF digitisers that number their blocks", "The blocks the digitiser still holds."],
+  ["Kelunji Gecko recorders", "The recorder itself sends what it could not send before, if it has an SD card."],
+], [1.4, 3]);
+P("SeismoVerse only reads; nothing on the instrument is changed. The newest minutes reach a memory card a little later, so a last small piece can appear some minutes after the rest. The **Log** panel says where the earlier data begin, or why there are none.");
 H2("When detection finds nothing");
 P("The notes say why: wrong address, VPN not connected, or port closed. If you know a SeedLink server is there, click **Add anyway as SeedLink**: SeismoVerse adds it with the port in the Port box (empty = 18000) and keeps trying to connect in the background.");
 H2("Remove or reconnect a source");
@@ -201,7 +242,37 @@ P("Select the source in the Sources list and click **Remove**. **Reconnect** dro
 
 // ---------------------------------------------------------------------------------------------
 H1("5. Gecko recorders");
-P("A Gecko recorder is **not** added with Add source. Its USR-W610 (serial to WiFi/LAN converter) connects **to this PC**, and SeismoVerse receives it on TCP port **58772**.");
+P("A Gecko is connected through its USR-W610 (serial to WiFi/LAN converter). There are two ways, and both can be used at the same time. The number of Geckos is not limited, and all of them can use the **same port 58772**.");
+TABLE(["", "SeismoVerse calls the Gecko", "The Gecko calls this PC"], [
+  ["Set the USR-W610 to", "**TCP Server**", "**TCP Client**"],
+  ["In SeismoVerse", "**Add source** with its IP address and port", "nothing to add"],
+  ["Needs", "every W610 has its own fixed IP address that this PC can reach", "this PC has a fixed IP address that the W610 can reach"],
+], [1.1, 1.7, 1.7]);
+NOTE("**Every Gecko needs its own station name.** Two Geckos with the same name become one station and their data are mixed. SeismoVerse then says \"same station name as Gecko ...\" on its row in the Sources list, and in the Log.");
+H2("Add a Gecko with its IP address and port");
+P("Set up the USR-W610 of each Gecko once, in its own web page:");
+TABLE(["Setting", "Value"], [
+  ["Work mode / socket", "**TCP Server**"],
+  ["Port", "**58772** (the same for every Gecko)"],
+  ["Its own IP address", "fixed, and different for every Gecko, for example `192.168.1.51`, `192.168.1.52`, `192.168.1.53`"],
+  ["Serial port", "as the Gecko's telemetry port is set (the W610 passes the data through)"],
+], [1.3, 3]);
+P("Then, for each Gecko:");
+STEPS([
+  "Click **Add source**. Type its **IP address**, and `58772` in the **Port** box.",
+  "Click **Detect**. SeismoVerse shows the serial number, the site and the channels.",
+  "Look at **Station name** (network, station, location). If another instrument uses the name already, a red line says so: type another station name, for example `GK02`.",
+  "Click **Add**. The Gecko gets a row of its own in the Sources list, with Start, Stop and Remove.",
+]);
+IMG("03b_add_gecko.png", "Add source with a second Gecko: its station name is used already, so it needs another one.", 480);
+BULLETS([
+  "When the line breaks, SeismoVerse calls the Gecko again by itself. A Gecko with an SD card then sends what it could not send.",
+  "If the Gecko is switched off now, click **Add anyway as Gecko**: SeismoVerse keeps calling it.",
+  "If a Gecko gets a new IP address, add it again with the new one. SeismoVerse recognises the serial number and asks whether to use the new address.",
+  "Several Geckos behind **one** public IP address (one router) need a different outside port each, set up in the router. Type that port in the Port box.",
+  "Add a Gecko on one PC only. Other PCs get its data from that PC (Data server).",
+]);
+H2("A Gecko that calls this PC");
 P("Set up the USR-W610 once, in its own web page:");
 TABLE(["Setting", "Value"], [
   ["Work mode / socket", "**TCP Client**"],
@@ -210,7 +281,7 @@ TABLE(["Setting", "Value"], [
   ["Serial port", "as the Gecko's telemetry port is set (the W610 passes the data through)"],
 ], [1.3, 3]);
 P("To find this PC's IP address, open a Command Prompt and type `ipconfig`; use the IPv4 Address of the network the W610 is on. Give the PC a fixed IP address (or a DHCP reservation in the router), otherwise the W610 cannot find it after the address changes.");
-P("Nothing else is needed on the PC. The Gecko appears in the Sources list under **Gecko receiver :58772** with its serial number and site name, and its channels appear in the channels table.");
+P("Nothing else is needed on the PC. The Gecko appears in the Sources list under **Gecko receiver :58772** with its serial number and site name, and its channels appear in the channels table. More Geckos: set up each W610 the same way, each with its own IP address, and give each Gecko its own station name in **Settings > Gecko receiver > Naming table** (by serial number).");
 NOTE("If the old Gecko SeedLink service still runs on this PC, the Gecko connects to it instead and the Gecko receiver row says that port 58772 is used by the old service. SeismoVerse offers to stop it: click **Stop old service** (Windows asks once for administrator permission). See chapter 14.");
 
 // ---------------------------------------------------------------------------------------------
@@ -245,6 +316,7 @@ STEPS([
   "the **units** (counts, m/s, m/s² or g), or the channel's scale factor.",
 ]);
 P("The colours follow the component: **Z green, N red, E sky blue**, others blue. The box of the channel under the mouse is drawn in full colour.");
+P("**Wider or narrower:** put the mouse on the right edge of this column and drag it left or right, for example to read a long site name. Double-click the edge for the standard width. Each viewer keeps its own width.");
 H2("The bar above the traces");
 TABLE(["Control", "What it does"], [
   ["**Channels**", "tick which channels this viewer shows"],
@@ -309,7 +381,7 @@ H2("History and missed data");
 BULLETS([
   "A viewer can show up to **one day**, also of times before SeismoVerse was started.",
   "Older times are read from your recordings and from the SeedLink server's disk buffer (the last 2 days of every channel), also when nothing is being recorded.",
-  "When a SeedLink instrument sends missed data after a break, an open viewer draws it into the gap within about two seconds. You do not need to reopen the viewer.",
+  "When missed data come after a break, or after an instrument was added, an open viewer draws it into the gap within about two seconds. You do not need to reopen the viewer.",
 ]);
 
 // ---------------------------------------------------------------------------------------------
@@ -327,9 +399,11 @@ STEPS([
 ]);
 IMG("05b_record_custom.png", "Custom sample rate 150 sps: one channel sends only 100 sps, so the red note names it and Start recording stays off until the rate is lowered or the channel is unticked.", 540);
 H2("Where the files go");
-P("`<folder>\\WB.KUM\\2026-03-14\\WB.KUM.0J.HNZ_20260314_1000_1100.mseed` (one file per channel)");
-P("`<folder>\\WB.KUM\\2026-03-14\\WB.KUM_20260314_1000_1100.mseed` (one file per station)");
-P("The name holds the date and the start and end time of the file (UTC). The files are standard **miniSEED**, written exactly as the instrument sent the data. `recording_log.txt` in the folder lists starts, stops, new files, gaps and link breaks.");
+P("The folders are **Year > Month > Day > Project > Hour**:");
+P("`<folder>\\2026\\03\\14\\KUMARI\\10\\WB.KUM.0J.HNZ_20260314_1000_1100.mseed` (one file per channel)");
+P("`<folder>\\2026\\03\\14\\KUMARI\\10\\WB.KUM_20260314_1000_1100.mseed` (one file per station)");
+P("The **project** is the site name of the instrument, the one on top of its label box in the viewer. An instrument without a site name uses its station code (WB.KUM). Days and hours are **UTC**, not local time. Recordings of SeismoVerse 2.7.7 and older stay in their old folders (`<folder>\\WB.KUM\\2026-03-14`); the viewers and the export read both.");
+P("The name of the file holds the date and the start and end time of the file (UTC). The files are standard **miniSEED**, written exactly as the instrument sent the data. `recording_log.txt` in the folder lists starts, stops, new files, gaps and link breaks.");
 H2("Important");
 BULLETS([
   "**A recording runs until you stop it.** Select it and click **Stop...**. The files stay.",
@@ -387,7 +461,7 @@ BULLETS([
 ]);
 H2("Send - GCF over UDP (port 1567, off)");
 P("For another SeismoVerse (above) or the earlier viewer on another computer. Tick **Send all data to other computers on the network (GCF over UDP)** and press **Apply**. On the other computer, in Network Control > **My Client**, tick **Receive UDP data**, add a UDP server with **this PC's IP address:1567**, then right-click it > **GCFPING** (answer **GCFACKN**) and **GCFSEND:B**. **Packet format**: keep **version 45** (numbered like the instruments' datagrams); **version 40** only for an older receiver that shows no data. **Channels up to 0** sends only the status blocks. The window shows **Clients** (with a **Time-out**: seconds left for a computer that asks, **None** for one added by hand), **Block Tx** (every datagram sent, with its number) and **Control**, like the earlier viewer's My Server page. If another program already uses port 1567 on this PC, choose another port (for example 1568) and use that on the other computer.");
-IMG("08_data_server_gcf.png", "Data server, Send tab: Send to a computer, and the Clients list with one computer added by hand.", 470);
+IMG("08_data_server_gcf.png", "Data server, Send tab: Send to a computer, and the Clients list with one computer added by hand.", 340);
 H2("Sending to a computer by hand");
 P("Normally the other computer asks for the data and appears in **Clients** by itself. To send all data to a computer **without it asking first**:");
 STEPS([
@@ -410,7 +484,7 @@ H1("11. Settings");
 P("Click **Settings** (or **Ctrl+,**). Changes take effect when you click **OK**; ports are reopened at once.");
 IMG("09_settings.png", "Settings, Gecko receiver tab.", 460);
 TABLE(["Tab", "What you can set"], [
-  ["**Gecko receiver**", "on/off, the TCP port(s) (default 58772), and a naming table to give a Gecko's data other network, station or location codes"],
+  ["**Gecko receiver**", "on/off, the TCP port(s) (default 58772), and a naming table to give a Gecko's data other network, station or location codes (also for the Geckos of Add source)"],
   ["**SeedLink server**", "on/off, listen address (0.0.0.0 = all networks, 127.0.0.1 = this PC only), port (default 18000), organization name"],
   ["**Recording**", "default folder, file length, one file per channel or per station"],
   ["**Display**", "minutes of live data kept in memory, dark or light colours, default time window"],
@@ -423,8 +497,11 @@ H1("12. The tray icon and quitting");
 P("SeismoVerse has an icon in the notification area next to the clock. When **Closing the window keeps SeismoVerse running in the tray** is on (the default), closing the window does **not** stop SeismoVerse: data keeps coming in, recordings keep running and the SeedLink server keeps serving.");
 P("Right-click the tray icon for **Show SeismoVerse**, **Recording...** and **Quit**. Only **Quit** (here, **File > Quit** or **Ctrl+Q**) stops SeismoVerse completely. Running recordings then pause and continue when SeismoVerse starts again.");
 H2("About SeismoVerse");
-P("**About** in the toolbar shows the program's name and its version.");
-IMG("02_about.png", "About SeismoVerse.", 360);
+P(ED.owner
+  ? "**About** in the toolbar shows the program's name and version, its owner, the email addresses and the copyright."
+  : "**About** in the toolbar shows the program's name and its version.");
+IMG(ED.owner ? `02_about_${EDITION}.png` : "02_about.png", "About SeismoVerse.", ED.owner ? 420 : 360);
+P("SeismoVerse is made with Qt and other open-source parts, which keep their own licences. **Help > Open-source licences** shows them.");
 
 // ---------------------------------------------------------------------------------------------
 H1("13. Getting updates");
@@ -448,14 +525,21 @@ STEPS([
 BULLETS([
   "**Later** closes the window; the next daily check offers the update again.",
   "**Skip this version** stops the daily check from offering this version. **Help > Check for updates...** still shows it.",
-  "A computer without internet can be updated by hand: copy the new **SeismoVerseSetup.exe** to it and run it (chapter 2).",
+  "A computer without internet can be updated by hand: copy the new installer to it and run it (chapter 2).",
 ]);
 
 H1("14. Troubleshooting");
 TABLE(["Problem", "What to do"], [
+  ...(ED.activation ? [
+    ["The activation file is refused", "The window says why. \"for another PC\": the file was made for another PC code; send the code shown on this PC. \"The date of this PC is before...\": set the right date in Windows. \"not made for SeismoVerse, or it was changed\": ask for a new file and send it as an attachment, not as pasted text."],
+    ["SeismoVerse asks for activation again", "Another Windows user is signed in, the settings folder was deleted, the activation has ended, or the PC has got new parts. Open the same file again; if it is refused, send the PC code shown."],
+  ] : []),
   ["The other SeismoVerse PC gets nothing (Block Tx counts blocks)", "On PC 1 look at Data server > Send > Clients, column **Last request**. \"this is the ROUTER\" or \"no SeismoVerse answers here\": the address is wrong (192.168.1.1 is usually the router) - remove it, click **Find SeismoVerse PCs** and **Send to this PC**. \"its Receive is OFF\": click **Yes** on PC 2's question, or tick Receive there. Find shows nothing: both PCs need 2.6.0 or newer on the same network (a guest Wi-Fi may keep PCs apart)."],
   ["An instrument shows no data (amber or red)", "Check that the VPN is connected (SeismoVerse reconnects by itself and fetches the missed data). Test the address with `ping 10.8.0.182` in a Command Prompt. Check the port (SeedLink 18000, GCF 1567). Click **Reconnect** and read the reason in the **Log**."],
-  ["The Gecko does not connect", "SeismoVerse must be running (window or tray). The USR-W610 must be a **TCP Client** to this PC's current IP address, port **58772**. Check that the Windows firewall rule **SeismoVerse** is enabled, and allow SeismoVerse in other security software."],
+  ["A viewer shows only the time since the instrument was connected", "Wait while the Sources list says \"Listening - fetching ... to go\". Then read the **Log** panel: it says where the earlier data begin, or why there are none. If the instrument's web page does not open in a web browser on this PC, its memory card cannot be read."],
+  ["Add source finds no Gecko", "The USR-W610 must be a **TCP Server** with port **58772**, and the address must be that of the W610. If SeismoVerse says that the Gecko does not answer, check the cable and the serial settings (speed) of the W610."],
+  ["Several Geckos, but only one station appears", "They have the same station name. Give each serial number its own in **Settings > Gecko receiver > Naming table**. Two W610 must not have the same own IP address either."],
+  ["A Gecko that calls this PC does not connect", "SeismoVerse must be running (window or tray). The USR-W610 must be a **TCP Client** to this PC's current IP address, port **58772**. Check that the Windows firewall rule **SeismoVerse** is enabled, and allow SeismoVerse in other security software."],
   ["Gecko receiver says the port is used by the old Gecko SeedLink service", "Click **Free the port - stop the old Gecko SeedLink service** above the Sources list (or right-click the Gecko receiver row). Within a few seconds SeismoVerse opens the port and the Gecko connects (the W610 dials again within about a minute). The old service is only switched off, not removed."],
   ["A port is in use by another program", "Close that program, or choose another port in Settings (and change it in the W610 or other programs too). SeismoVerse tries again every few seconds; the log names the program's process id."],
   ["Physical units are not offered", "SeismoVerse has no StationXML for that station. Remove the source and add it again with **Detect**, and wait until detection finishes."],
@@ -474,6 +558,7 @@ TABLE(["What", "Where"], [
   ["Program log", "`%LOCALAPPDATA%\\SeismoVerse\\logs\\seismoverse.log` (Help > Log folder)"],
   ["Settings and sources", "`%APPDATA%\\SeismoVerse\\config.json`"],
   ["Running recordings, SeedLink positions", "`%APPDATA%\\SeismoVerse\\state.json`"],
+  ...(ED.activation ? [["Activation of this PC", "`%APPDATA%\\SeismoVerse\\activation.lic`"]] : []),
   ["StationXML (instrument responses)", "`%APPDATA%\\SeismoVerse\\stationxml`"],
   ["SeedLink server disk buffer", "`%LOCALAPPDATA%\\SeismoVerse\\ServerBuffer`"],
   ["The program", "`C:\\Program Files\\SeismoVerse`"],
@@ -519,6 +604,8 @@ const cover = [
     children: [new TextRun({ text: `Version ${VERSION}`, size: 24, color: DARK })] }),
   new Paragraph({ alignment: AlignmentType.CENTER,
     children: [new TextRun({ text: "December 2026", size: 22, color: MUTED })] }),
+  ...(ED.copyright ? [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 500 },
+    children: [new TextRun({ text: ED.copyright, size: 20, color: MUTED })] })] : []),
 ];
 const toc = [
   new Paragraph({ children: [new TextRun({ text: "Contents", bold: true, size: 36, color: TEAL, font: FONT })], spacing: { after: 240 } }),
@@ -526,12 +613,12 @@ const toc = [
     children: [new InternalHyperlink({ anchor: id, children: [new TextRun({ text: title, color: DARK, size: 24 })] })] })),
   new Paragraph({ spacing: { before: 240 }, children: [new TextRun({ text: "Click a chapter to go to it.", italics: true, size: 18, color: MUTED })] }),
 ];
-fs.writeFileSync(OUT.replace(/\.docx$/, ".json"), JSON.stringify({ version: VERSION, chapters, model }, null, 1));
+fs.writeFileSync(OUT.replace(/\.docx$/, ".json"), JSON.stringify({ version: VERSION, copyright: ED.copyright, owner: ED.owner, chapters, model }, null, 1));
 
 const footer = new Footer({ children: [new Paragraph({
   border: { top: { style: BorderStyle.SINGLE, size: 4, color: "B8C4C9", space: 6 } },
   tabStops: [{ type: TabStopType.RIGHT, position: CONTENT_W }],
-  children: [new TextRun({ text: `SeismoVerse ${VERSION} - User Manual`, size: 18, color: MUTED }),
+  children: [new TextRun({ text: `SeismoVerse ${VERSION} - User Manual${ED.owner ? ` - \u00a9 ${ED.owner}` : ""}`, size: 18, color: MUTED }),
              new TextRun({ children: ["\tPage ", PageNumber.CURRENT], size: 18, color: MUTED })],
 })] });
 
